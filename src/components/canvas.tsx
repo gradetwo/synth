@@ -200,12 +200,15 @@ export function Scope() {
       ctx.shadowBlur = 7;
     }
     const n = data.length;
-    for (let i = 0; i < n; i++) {
-      const x = (i / (n - 1)) * w;
+    const step = Math.max(1, Math.floor(n / Math.max(64, w * 2)));
+    const halfH = h * 0.5;
+    const amp = halfH - 2;
+    const invN = w / (n - 1);
+    for (let i = 0; i < n; i += step) {
       const v = Math.max(-1.05, Math.min(1.05, data[i] * g));
-      const y = h / 2 - v * (h / 2 - 2);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const y = halfH - v * amp;
+      if (i === 0) ctx.moveTo(0, y);
+      else ctx.lineTo(i * invN, y);
     }
       ctx.stroke();
       if (glow) ctx.shadowBlur = 0;
@@ -252,27 +255,27 @@ export function Spectrum() {
       g.addColorStop(1, ink.accent);
       gradient.current = { key, value: g };
     }
-    // Lift the mid/low bins so a normal patch actually fills the panel.
-    for (let i = 0; i < bins.length; i++) {
-      const v = spectrumDisplay(bins[i]);
+    // Batch all 36 spectrum bars into one path/fill call instead of 36 draw calls/frame.
+    const wid = Math.max(1, bw - 3);
+    const scaleH = h - 6;
+    ctx.fillStyle = gradient.current.value;
+    if (ctx.roundRect) {
+      ctx.beginPath();
+      for (let i = 0; i < bins.length; i++) {
+        const bh = spectrumDisplay(bins[i]) * scaleH;
+        if (bh > 0.5) ctx.roundRect(i * bw + 1.5, h - bh, wid, bh, [2, 2, 0, 0]);
+      }
+      ctx.fill();
+    } else {
+      for (let i = 0; i < bins.length; i++) {
+        const bh = spectrumDisplay(bins[i]) * scaleH;
+        if (bh > 0.5) ctx.fillRect(i * bw + 1.5, h - bh, wid, bh);
+      }
+    }
+    ctx.fillStyle = ink.peak;
+    for (let i = 0; i < peaks.length; i++) {
       const pv = spectrumDisplay(peaks[i]);
-      const bh = v * (h - 6);
-      if (bh > 0.5) {
-        const x = i * bw + 1.5;
-        const wid = Math.max(1, bw - 3);
-        ctx.fillStyle = gradient.current.value;
-        if (ctx.roundRect) {
-          ctx.beginPath();
-          ctx.roundRect(x, h - bh, wid, bh, [2, 2, 0, 0]);
-          ctx.fill();
-        } else {
-          ctx.fillRect(x, h - bh, wid, bh);
-        }
-      }
-      if (pv > 0.01) {
-        ctx.fillStyle = ink.peak;
-        ctx.fillRect(i * bw + 1.5, h - pv * (h - 6) - 1.5, Math.max(1, bw - 3), 1.5);
-      }
+      if (pv > 0.01) ctx.fillRect(i * bw + 1.5, h - pv * scaleH - 1.5, wid, 1.5);
     }
     },
     () => {

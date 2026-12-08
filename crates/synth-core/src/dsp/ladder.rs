@@ -123,11 +123,36 @@ impl LadderFilter {
         soft_clip(v) * PASSBAND_TRIM
     }
 
-    /// Render a block in place (the block ABI the engine speaks).
+    /// Render a block in place with coefficients and reciprocals hoisted out of
+    /// the inner loop (bit-accurate to `process`, zero per-sample divisions in
+    /// the feedback solver).
     pub fn process_block(&mut self, buffer: &mut [f32]) {
+        let g = self.coeff;
+        let om_g = 1.0 - g;
+        let g2 = g * g;
+        let g3 = g2 * g;
+        let g4 = g2 * g2;
+        let fb = self.feedback;
+        let inv_denom = 1.0 / (1.0 + fb * g4);
+        let drive = self.drive;
+        let inv_drive = 1.0 / drive;
+        let driven = drive > 1.0001;
+        let [mut s0, mut s1, mut s2, mut s3] = self.state;
+
         for sample in buffer.iter_mut() {
-            *sample = self.process(*sample);
+            let x = if driven { fast_tanh(*sample * drive) * inv_drive } else { *sample };
+            let b0 = om_g * s0;
+            let b1 = om_g * s1;
+            let b2 = om_g * s2;
+            let b3 = om_g * s3;
+            let u = (x - fb * (g3 * b0 + g2 * b1 + g * b2 + b3)) * inv_denom;
+            let y0 = g * u + b0; s0 = 2.0 * y0 - s0;
+            let y1 = g * y0 + b1; s1 = 2.0 * y1 - s1;
+            let y2 = g * y1 + b2; s2 = 2.0 * y2 - s2;
+            let y3 = g * y2 + b3; s3 = 2.0 * y3 - s3;
+            *sample = soft_clip(y3) * PASSBAND_TRIM;
         }
+        self.state = [s0, s1, s2, s3];
     }
 }
 

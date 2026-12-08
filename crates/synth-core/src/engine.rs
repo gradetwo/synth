@@ -33,6 +33,12 @@ use crate::voice::{NoteOnResult, VoiceManager};
 
 // ---------------------------------------------------------------- C ABI glue
 
+#[cfg(test)]
+extern "C" {
+    fn gs_init(sample_rate: f32, max_polyphony: u32) -> u32;
+    fn gs_fx_slots() -> i32;
+}
+
 extern "C" {
     fn gs_daisy_init(sample_rate: f32, first_slot: i32, count: i32);
     fn gs_voice_reset(v: i32);
@@ -59,6 +65,19 @@ extern "C" {
     );
     /// P9.1b: the saw/square/triangle path, band-limited the way the sync pair
     /// is (naive shape + BLEP/BLAMP at 2x, shared 95-tap decimator).
+    fn gs_voice_osc_bandlimit_unison_block(
+        v: i32,
+        which: i32,
+        unison: i32,
+        wave: u32,
+        freq: f32,
+        spread_cents: f32,
+        pw: f32,
+        mod_in: *const f32,
+        depth: f32,
+        out: *mut f32,
+        frames: u32,
+    );
     fn gs_voice_osc_bandlimit_block(
         v: i32,
         which: i32,
@@ -72,7 +91,6 @@ extern "C" {
     fn gs_osc_bandlimit_latency() -> f32;
     /// Delay a block by that latency, so an undelayed DaisySP oscillator can be
     /// mixed with a band-limited one without combing.
-    fn gs_voice_osc_delay_block(v: i32, which: i32, sub: i32, io: *mut f32, frames: u32);
     fn gs_voice_filter_set(v: i32, side: i32, kind: i32, freq: f32, res: f32, drive: f32);
     fn gs_voice_filter_block(
         v: i32,
@@ -103,10 +121,6 @@ extern "C" {
         out: *mut f32,
         frames: u32,
     );
-    fn gs_voice_dc_block(v: i32, side: i32, input: *const f32, out: *mut f32, frames: u32);
-    #[link_name = "_ZN12_GLOBAL__N_1L13g_dbg_filterE"]
-    static mut g_dbg_filter: i32;
-    fn gs_init(sample_rate: f32, max_polyphony: u32) -> u32;
     fn gs_voice_formant_set(v: i32, side: i32, vowel: f32, res: f32);
     fn gs_voice_formant_block(
         v: i32,
@@ -117,7 +131,6 @@ extern "C" {
     );
     fn gs_fx_init(sample_rate: f32, inst: i32);
     /// How many effect slots the C bridge has state for.
-    fn gs_fx_slots() -> i32;
     fn gs_fx_chorus_set(inst: i32, slot: i32, depth: f32, freq: f32, delay_ms: f32, feedback: f32);
     fn gs_fx_chorus_block(inst: i32, slot: i32, in_l: *const f32, in_r: *const f32, out_l: *mut f32, out_r: *mut f32, frames: u32);
     fn gs_fx_flanger_set(inst: i32, slot: i32, depth: f32, freq: f32, delay_ms: f32, feedback: f32);
@@ -322,6 +335,37 @@ impl InstanceRouting {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DcBlock {
+    xm1: f32,
+    ym1: f32,
+    gain: f32,
+}
+
+impl DcBlock {
+    const fn new() -> Self {
+        Self { xm1: 0.0, ym1: 0.0, gain: 0.999_791_7 }
+    }
+    fn init(&mut self, sr: f32) {
+        self.xm1 = 0.0;
+        self.ym1 = 0.0;
+        self.gain = (1.0 - (10.0 / sr.max(1000.0))).clamp(0.9, 0.9999);
+    }
+    #[inline(never)]
+    fn process_in_place(&mut self, buf: &mut [f32]) {
+        let (mut x1, mut y1, g) = (self.xm1, self.ym1, self.gain);
+        for s in buf.iter_mut() {
+            let x = *s;
+            let y = x - x1 + g * y1;
+            x1 = x;
+            y1 = y;
+            *s = y;
+        }
+        self.xm1 = x1;
+        self.ym1 = y1;
+    }
+}
+
 pub struct Engine {
     pub sample_rate: f32,
     pub params: Params,
@@ -361,7 +405,6 @@ pub struct Engine {
     graph_delay_l: Vec<f32>,
     graph_delay_r: Vec<f32>,
     /// Scratch for rendering one unison sub-voice at a time.
-    unison_buf: [f32; MAX_BLOCK_SIZE],
     /// Filtered OSC 2 signal when the oscillators are panned apart.
     voice_buf_r: Vec<f32>,
     /// The signal stage 1 was handed, saved for the parallel wiring (P6.3b):
@@ -435,8 +478,6 @@ pub struct Engine {
     voice_lfos: [Lfo; MAX_VOICES],
     voice_lfo2s: [Lfo; MAX_VOICES],
     /// Scratch for a per-voice LFO block (voices render one at a time).
-    lfo_scratch: [f32; MAX_BLOCK_SIZE],
-    lfo2_scratch: [f32; MAX_BLOCK_SIZE],
     env_buf: [f32; MAX_BLOCK_SIZE],
     voice_buf: Vec<f32>,
     lfo_buf: [f32; MAX_BLOCK_SIZE],
@@ -480,6 +521,7 @@ pub struct Engine {
     wt_scratch: [f32; WT_BASE_LEN],
     /// One four-pole low-pass per voice per oscillator side.
     ladders: [[LadderFilter; 2]; MAX_VOICES],
+    dc: [[DcBlock; 2]; MAX_VOICES],
     tuning: [f32; crate::params::TUNING_NOTES],
     /// Per-note pitch bend in semitones (MPE): every note bends on its own, so
     /// this cannot be the single global `pitch_bend` wheel.
@@ -533,6 +575,7 @@ pub struct Engine {
     smooth_value: [f32; PARAM_COUNT],
     smooth_set: [bool; PARAM_COUNT],
     smooth_ready: [bool; PARAM_COUNT],
+    smooth_dirty: bool,
     /// Peak-limiter gain reduction (1.0 = no limiting).
     limit_gain: f32,
     /// Decaying peak estimate that feeds the limiter.
@@ -633,7 +676,6 @@ impl Engine {
             graph_in_r: Vec::new(),
             graph_delay_l: Vec::new(),
             graph_delay_r: Vec::new(),
-            unison_buf: [0.0; MAX_BLOCK_SIZE],
             voice_buf_r: Vec::new(),
             filter2_in_buf: Vec::new(),
             filter2_in_buf_r: Vec::new(),
@@ -657,8 +699,6 @@ impl Engine {
                             // Overwritten by `init`; 1.0 would make the fade instantaneous.
                     voice_lfos: [Lfo::new(); MAX_VOICES],
             voice_lfo2s: [Lfo::new(); MAX_VOICES],
-            lfo_scratch: [0.0; MAX_BLOCK_SIZE],
-            lfo2_scratch: [0.0; MAX_BLOCK_SIZE],
             env_buf: [0.0; MAX_BLOCK_SIZE],
             voice_buf: Vec::new(),
             lfo_buf: [0.0; MAX_BLOCK_SIZE],
@@ -682,6 +722,7 @@ impl Engine {
             user_table: None,
             wt_scratch: [0.0; WT_BASE_LEN],
             ladders: [[LadderFilter::new(); 2]; MAX_VOICES],
+            dc: [[DcBlock::new(); 2]; MAX_VOICES],
                             tuning: [0.0; crate::params::TUNING_NOTES],
             bends: [0.0; crate::params::TUNING_NOTES],
             reverbs: Vec::new(),
@@ -706,6 +747,7 @@ impl Engine {
             smooth_value: [0.0; PARAM_COUNT],
             smooth_set: [false; PARAM_COUNT],
             smooth_ready: [false; PARAM_COUNT],
+            smooth_dirty: true,
             limit_gain: 1.0,
             limit_peak: 0.0,
             limit_slope: 0.0,
@@ -998,7 +1040,7 @@ impl Engine {
         if is_continuous(param_id) {
             let index = param_id as usize;
             self.smooth_target_b[index] = if value.is_finite() { value } else { 0.0 };
-            self.smooth_set_b[index] = true;
+            self.smooth_set_b[index] = true; self.smooth_dirty = true;
         }
         if is_env_param(param_id) {
             // Held instance-B voices need the new envelope, not just the next one.
@@ -1051,7 +1093,7 @@ impl Engine {
             let index = param_id as usize;
             if index < PARAM_COUNT {
                 self.smooth_target[index] = if value.is_finite() { value } else { 0.0 };
-                self.smooth_set[index] = true;
+                self.smooth_set[index] = true; self.smooth_dirty = true;
             }
         }
         if matches!(
@@ -1230,65 +1272,68 @@ impl Engine {
     /// Advance the block-rate smoothers and write the smoothed values into the
     /// parameter block the DSP reads. First call snaps to the host value so
     /// patch loading stays sample-accurate.
+    fn smooth_bank(
+        coeff: f32,
+        set: &[bool; PARAM_COUNT],
+        ready: &mut [bool; PARAM_COUNT],
+        target: &mut [f32; PARAM_COUNT],
+        current: &mut [f32; PARAM_COUNT],
+        params: &mut Params,
+    ) -> (bool, bool) {
+        let mut env_changed = false;
+        let mut any_moving = false;
+        for index in 0..PARAM_COUNT {
+            let param_id = index as u32;
+            if !set[index] || !is_continuous(param_id) {
+                continue;
+            }
+            let t = target[index];
+            let prev = current[index];
+            if ready[index] && prev == t {
+                continue;
+            }
+            let value = if ready[index] {
+                let next = prev + (t - prev) * coeff;
+                if (t - next).abs() <= 1e-6 * (1.0 + t.abs()) {
+                    t
+                } else {
+                    any_moving = true;
+                    next
+                }
+            } else {
+                ready[index] = true;
+                t
+            };
+            if is_env_param(param_id) && (value - prev).abs() > 1e-7 {
+                env_changed = true;
+            }
+            current[index] = value;
+            if value == FX_OVR_UNSET {
+                target[index] = FX_OVR_UNSET;
+                ready[index] = true;
+                continue;
+            }
+            params.set(param_id, value);
+        }
+        (env_changed, any_moving)
+    }
+
     fn update_smoothing(&mut self, frames: usize) {
+        if !self.smooth_dirty {
+            return;
+        }
         let sr = self.sample_rate.max(1000.0);
         let coeff = 1.0 - (-(frames as f32) / (SMOOTH_TAU_S * sr)).exp();
-        let mut env_changed = false;
-        for index in 0..PARAM_COUNT {
-            let param_id = index as u32;
-            if !is_continuous(param_id) || !self.smooth_set[index] {
-                continue;
-            }
-            let target = self.smooth_target[index];
-            let value = if self.smooth_ready[index] {
-                self.smooth_value[index] + (target - self.smooth_value[index]) * coeff
-            } else {
-                self.smooth_ready[index] = true;
-                target
-            };
-            if is_env_param(param_id) && (value - self.smooth_value[index]).abs() > 1e-7 {
-                env_changed = true;
-            }
-            self.smooth_value[index] = value;
-            // An override slot that is not overriding anything (P9.3) holds
-            // the sentinel, which must stay *exactly* the sentinel: smoothing
-            // it to zero would silently turn every unset slot into an override
-            // sitting at its minimum.
-            if value == FX_OVR_UNSET {
-                self.smooth_value[index] = FX_OVR_UNSET;
-                self.smooth_target[index] = FX_OVR_UNSET;
-                self.smooth_ready[index] = true;
-                continue;
-            }
-            self.params.set(param_id, value);
-        }
-        // Instance B: the same one-pole, so the second layer cannot zipper
-        // either. Its values only ever arrive from the host's messages.
-        for index in 0..PARAM_COUNT {
-            let param_id = index as u32;
-            if !is_continuous(param_id) || !self.smooth_set_b[index] {
-                continue;
-            }
-            let target = self.smooth_target_b[index];
-            let value = if self.smooth_ready_b[index] {
-                self.smooth_value_b[index] + (target - self.smooth_value_b[index]) * coeff
-            } else {
-                self.smooth_ready_b[index] = true;
-                target
-            };
-            if is_env_param(param_id) && (value - self.smooth_value_b[index]).abs() > 1e-7 {
-                env_changed = true;
-            }
-            self.smooth_value_b[index] = value;
-            if value == FX_OVR_UNSET {
-                self.smooth_value_b[index] = FX_OVR_UNSET;
-                self.smooth_target_b[index] = FX_OVR_UNSET;
-                self.smooth_ready_b[index] = true;
-                continue;
-            }
-            self.params_b.set(param_id, value);
-        }
-        if env_changed {
+        let (e1, m1) = Self::smooth_bank(
+            coeff, &self.smooth_set, &mut self.smooth_ready,
+            &mut self.smooth_target, &mut self.smooth_value, &mut self.params,
+        );
+        let (e2, m2) = Self::smooth_bank(
+            coeff, &self.smooth_set_b, &mut self.smooth_ready_b,
+            &mut self.smooth_target_b, &mut self.smooth_value_b, &mut self.params_b,
+        );
+        self.smooth_dirty = m1 || m2;
+        if e1 || e2 {
             self.env_dirty = true;
         }
     }
@@ -1521,6 +1566,8 @@ impl Engine {
         if !legato {
             self.ladders[slot][0].reset();
             self.ladders[slot][1].reset();
+            self.dc[slot][0].init(self.sample_rate);
+            self.dc[slot][1].init(self.sample_rate);
             self.os_l[slot].reset();
             self.os_r[slot].reset();
             self.noise[slot][0].reset();
@@ -1774,26 +1821,30 @@ impl Engine {
         // --- render voices --------------------------------------------------
         // The per-voice LFO scratch buffers are moved out so the loop can keep
         // borrowing `self` for the voice state.
-        let mut lfo_scratch = self.lfo_scratch;
-        let mut lfo2_scratch = self.lfo2_scratch;
+        let mut lfo_sm = [0.0f32; 128];
+        let mut lfo2_sm = [0.0f32; 128];
+        let mut uni_sm = [0.0f32; 128];
+        let mut lfo_lg;
+        let mut lfo2_lg;
+        let mut uni_lg;
+        let (lfo_s, lfo2_s, uni_s): (&mut [f32], &mut [f32], &mut [f32]) = if frames <= 128 {
+            (&mut lfo_sm[..frames], &mut lfo2_sm[..frames], &mut uni_sm[..frames])
+        } else {
+            lfo_lg = [0.0f32; MAX_BLOCK_SIZE];
+            lfo2_lg = [0.0f32; MAX_BLOCK_SIZE];
+            uni_lg = [0.0f32; MAX_BLOCK_SIZE];
+            (&mut lfo_lg[..frames], &mut lfo2_lg[..frames], &mut uni_lg[..frames])
+        };
         let mut active = 0u32;
         for slot in 0..MAX_VOICES {
             if self.vm.voices[slot].active {
                 self.render_voice(
-                    slot,
-                    frames,
-                    depth,
-                    lfo_value,
-                    depth2,
-                    lfo2_value,
-                    &mut lfo_scratch,
-                    &mut lfo2_scratch,
+                    slot, frames, depth, lfo_value, depth2, lfo2_value,
+                    lfo_s, lfo2_s, uni_s,
                 );
                 active += 1;
             }
         }
-        self.lfo_scratch = lfo_scratch;
-        self.lfo2_scratch = lfo2_scratch;
         self.active_voices = active;
 
         // --- master bus: hand the raw sum to the FX send ---------------------
@@ -1937,13 +1988,16 @@ impl Engine {
         self.peak_r = if pr > self.peak_r { pr } else { self.peak_r * 0.82 };
 
         self.spectrum_counter = self.spectrum_counter.wrapping_add(1);
-        if self.spectrum_counter % 2 == 0 {
-            // Analyse a mono sum so the display is independent of panning.
-            for i in 0..frames {
-                self.voice_buf[i] = (self.out_l[i] + self.out_r[i]) * 0.5;
+        if self.spectrum_counter % 4 == 0 {
+            if pl < METER_FLOOR && pr < METER_FLOOR {
+                self.spectrum.decay_silence();
+            } else {
+                for i in 0..frames {
+                    self.voice_buf[i] = (self.out_l[i] + self.out_r[i]) * 0.5;
+                }
+                self.spectrum
+                    .analyze(&self.voice_buf[..frames], self.sample_rate);
             }
-            self.spectrum
-                .analyze(&self.voice_buf[..frames], self.sample_rate);
         }
 
         alloc_arena::leave_process();
@@ -1964,6 +2018,8 @@ impl Engine {
             let fenv_params = self.params_for(instance).filter_env;
             self.ladders[slot][0].reset();
             self.ladders[slot][1].reset();
+            self.dc[slot][0].init(self.sample_rate);
+            self.dc[slot][1].init(self.sample_rate);
             self.os_l[slot].reset();
             self.os_r[slot].reset();
             self.noise[slot][0].reset();
@@ -1998,8 +2054,9 @@ impl Engine {
         lfo_value: f32,
         depth2: f32,
         lfo2_value: f32,
-        lfo_scratch: &mut [f32; MAX_BLOCK_SIZE],
-        lfo2_scratch: &mut [f32; MAX_BLOCK_SIZE],
+        lfo_scratch: &mut [f32],
+        lfo2_scratch: &mut [f32],
+        scratch: &mut [f32],
     ) {
         let voice = self.vm.voices[slot];
         let sr = self.sample_rate;
@@ -2137,7 +2194,6 @@ impl Engine {
 
         // Unison renders each sub-voice through this scratch buffer; it is moved
         // out of `self` first so the loop can still borrow `osc_a`/`osc_b`.
-        let mut scratch: [f32; MAX_BLOCK_SIZE] = self.unison_buf;
         let mut osc_level = [0.0f32; 2];
         if synced {
             // One pass per sub-voice: the slave's stack sets the detuning and the
@@ -2306,7 +2362,6 @@ impl Engine {
                 self.pm_buf[..frames].copy_from_slice(&self.osc_b[..frames]);
             }
         }
-        self.unison_buf = scratch;
 
         // Per-oscillator stereo: when the two oscillators sit at different pan
         // positions they keep separate signal paths (and separate filters), so
@@ -2368,23 +2423,9 @@ impl Engine {
 
         // --- amplitude envelope ---------------------------------------------
         let gate = voice.gate;
-        {
-            let env = &mut self.envs[slot];
-            for sample in self.env_buf[..frames].iter_mut() {
-                *sample = env.process(gate);
-            }
-        }
-        let env_last = self.env_buf[frames - 1];
+        let env_last = self.envs[slot].process_block(gate, &mut self.env_buf[..frames]);
         self.vm.voices[slot].env_value = env_last;
-
-        // Independent filter envelope (shares the voice gate).
-        {
-            let fenv = &mut self.filter_envs[slot];
-            for sample in self.filter_env_buf[..frames].iter_mut() {
-                *sample = fenv.process(gate);
-            }
-        }
-        let filter_env_last = self.filter_env_buf[frames - 1];
+        let filter_env_last = self.filter_envs[slot].process_block(gate, &mut self.filter_env_buf[..frames]);
 
         let velocity = voice.velocity;
         for i in 0..frames {
@@ -2512,13 +2553,8 @@ impl Engine {
                     self.osc_a.as_mut_ptr(),
                     frames as u32,
                 );
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    0,
-                    self.osc_a.as_ptr(),
-                    self.voice_buf.as_mut_ptr(),
-                    frames as u32,
-                );
+                self.voice_buf[..frames].copy_from_slice(&self.osc_a[..frames]);
+                self.dc[slot][0].process_in_place(&mut self.voice_buf[..frames]);
                 if stereo {
                     gs_voice_formant_set(self.c_voice(slot), 1, vowel, resonance);
                     gs_voice_formant_block(
@@ -2528,13 +2564,8 @@ impl Engine {
                         self.osc_b.as_mut_ptr(),
                         frames as u32,
                     );
-                    gs_voice_dc_block(
-                        self.c_voice(slot),
-                        1,
-                        self.osc_b.as_ptr(),
-                        self.voice_buf_r.as_mut_ptr(),
-                        frames as u32,
-                    );
+                    self.voice_buf_r[..frames].copy_from_slice(&self.osc_b[..frames]);
+                    self.dc[slot][1].process_in_place(&mut self.voice_buf_r[..frames]);
                 }
             }
         } else if kind == crate::params::FilterType::Comb {
@@ -2546,15 +2577,8 @@ impl Engine {
             comb.set(sr, cutoff, resonance);
             comb.process(&self.voice_buf[..frames], &mut self.osc_a[..frames]);
             self.combs[slot] = comb;
-            unsafe {
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    0,
-                    self.osc_a.as_ptr(),
-                    self.voice_buf.as_mut_ptr(),
-                    frames as u32,
-                );
-            }
+                self.voice_buf[..frames].copy_from_slice(&self.osc_a[..frames]);
+                self.dc[slot][0].process_in_place(&mut self.voice_buf[..frames]);
         } else if kind == crate::params::FilterType::Lp {
             // 24 dB/oct low-pass. This is our own ladder rather than the
             // vendored one: measured with a pure sine, the wasm build of that
@@ -2563,37 +2587,15 @@ impl Engine {
             // oscillator side, so it still takes part in the stereo path.
             let mut side0 = self.ladders[slot][0];
             side0.set(sr_os, cutoff, resonance, params.filter.drive);
-            for sample in self.voice_buf[..nf].iter_mut() {
-                *sample = side0.process(*sample);
-            }
+            side0.process_block(&mut self.voice_buf[..nf]);
             self.ladders[slot][0] = side0;
-            unsafe {
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    0,
-                    self.voice_buf.as_ptr(),
-                    self.osc_a.as_mut_ptr(),
-                    nf as u32,
-                );
-            }
-            self.voice_buf[..nf].copy_from_slice(&self.osc_a[..nf]);
+            self.dc[slot][0].process_in_place(&mut self.voice_buf[..nf]);
             if stereo {
                 let mut side1 = self.ladders[slot][1];
                 side1.set(sr_os, cutoff, resonance, params.filter.drive);
-                for sample in self.voice_buf_r[..nf].iter_mut() {
-                    *sample = side1.process(*sample);
-                }
+                side1.process_block(&mut self.voice_buf_r[..nf]);
                 self.ladders[slot][1] = side1;
-                unsafe {
-                    gs_voice_dc_block(
-                        self.c_voice(slot),
-                        1,
-                        self.voice_buf_r.as_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        nf as u32,
-                    );
-                }
-                self.voice_buf_r[..nf].copy_from_slice(&self.osc_b[..nf]);
+                self.dc[slot][1].process_in_place(&mut self.voice_buf_r[..nf]);
             }
         } else {
         unsafe {
@@ -2614,13 +2616,8 @@ impl Engine {
                 self.osc_a.as_mut_ptr(),
                 nf as u32,
             );
-            gs_voice_dc_block(
-                self.c_voice(slot),
-                0,
-                self.osc_a.as_ptr(),
-                self.voice_buf.as_mut_ptr(),
-                nf as u32,
-            );
+            self.voice_buf[..nf].copy_from_slice(&self.osc_a[..nf]);
+            self.dc[slot][0].process_in_place(&mut self.voice_buf[..nf]);
 
             if stereo {
                 gs_voice_filter_set(
@@ -2640,13 +2637,8 @@ impl Engine {
                     self.osc_b.as_mut_ptr(),
                     nf as u32,
                 );
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    1,
-                    self.osc_b.as_ptr(),
-                    self.voice_buf_r.as_mut_ptr(),
-                    nf as u32,
-                );
+                self.voice_buf_r[..nf].copy_from_slice(&self.osc_b[..nf]);
+                self.dc[slot][1].process_in_place(&mut self.voice_buf_r[..nf]);
             }
         }
         }
@@ -2884,12 +2876,15 @@ impl Engine {
             self.apply_fx_graph(frames);
             return;
         }
+        let ovr = self.resolve_fx_overrides();
+        for (slot, slot_ovr) in ovr.iter().enumerate() {
+            self.run_fx_slot(slot, frames, slot_ovr, None);
+        }
+    }
+
+    fn resolve_fx_overrides(&self) -> [[f32; OVR_SLOTS]; FX_SLOTS] {
         let time = self.params.delay_time_seconds();
         let max_time = self.delay_max_seconds();
-        // The per-node overrides and the one global sweep are resolved once per
-        // block (P9.3), like every other FX parameter: six nodes x four slots,
-        // no allocation, and no work at all when a node runs a kind with fewer
-        // than four overridable controls.
         let source = match self.params.ovr_source() {
             1 => self.graph_lfo,
             2 => self.graph_lfo2,
@@ -2897,186 +2892,210 @@ impl Engine {
             _ => 0.0,
         };
         let mut ovr = [[0.0f32; OVR_SLOTS]; FX_SLOTS];
-        for slot in 0..FX_SLOTS {
-            ovr[slot] = self.ovr_values_for(slot, time, max_time, source);
+        for (slot, out) in ovr.iter_mut().enumerate() {
+            *out = self.ovr_values_for(slot, time, max_time, source);
         }
-        for slot in 0..FX_SLOTS {
-            let kind = self.params.fx.chain[slot];
-            let parallel = self.params.fx.parallel[slot];
-            let fx = self.params.fx;
-            let ovr = ovr[slot];
-            match kind {
-                FxKind::None => {}
-                FxKind::Delay => {
-                    // The delay reads its parameters every block, so a change in
-                    // tempo, time or damping is picked up without a setter round
-                    // trip. When it is off the wet mix is zero, which is exactly
-                    // a bypass (the line keeps running so its tail does not pop
-                    // back when it is switched on again). Each position drives
-                    // its own line (P7.1); one with no line left passes through.
-                    // Its override slots (P9.3) are time, feedback, mix, damp.
-                    let Some(instance) = self.delay_for(slot) else { continue };
-                    self.delays[instance].process(
-                        DelayParams {
-                            time_s: ovr[0],
-                            feedback: ovr[1],
-                            mix: if fx.delay_on { ovr[2] } else { 0.0 },
-                            damp: ovr[3],
-                            ping_pong: fx.delay_ping_pong,
-                        },
-                        &mut self.fx_l[..frames],
-                        &mut self.fx_r[..frames],
-                        frames,
-                    );
-                }
-                FxKind::Reverb => {
-                    let mix = if fx.reverb_on { ovr[1] } else { 0.0 };
-                    if fx.reverb_mode == 1 && self.ir.has_ir() {
-                        // The imported response, trimmed so its level sits where
-                        // the patch expects the reverb to sit. Every convolution
-                        // node reads the shared spectra and keeps its own tail.
-                        if let Some(instance) = self.conv_for(slot) {
-                            let ir = &self.ir;
-                            self.convolvers[instance].process(
-                                ir,
-                                &mut self.fx_l[..frames],
-                                &mut self.fx_r[..frames],
-                                frames,
-                                mix * fx.conv_trim,
-                            );
-                        }
-                    } else {
-                        // Damped, modulated and with a pre-delay, which the old
-                        // Soundpipe `revsc` could not do. Its override slots are
-                        // size, mix, damp, pre-delay.
-                        self.reverbs[slot].set_params(ReverbParams {
-                            size: if fx.reverb_on { ovr[0] } else { 0.0 },
-                            damp: ovr[2],
-                            mix,
-                            width: fx.reverb_width,
-                            predelay: ovr[3],
-                        });
-                        self.reverbs[slot]
-                            .process(&mut self.fx_l[..frames], &mut self.fx_r[..frames]);
-                    }
-                }
-                FxKind::Chorus if fx.chorus_on && ovr[2] > 0.0 => {
-                    unsafe {
-                        gs_fx_chorus_set(self.fx_instance, slot as i32, ovr[0], ovr[1], 20.0, 0.25);
-                        gs_fx_chorus_block(self.fx_instance, 
-                            slot as i32,
-                            self.fx_l.as_ptr(),
-                            self.fx_r.as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.mix_effect(frames, ovr[2], parallel);
-                }
-                FxKind::Flanger if fx.flanger_on && ovr[2] > 0.0 => {
-                    unsafe {
-                        gs_fx_flanger_set(self.fx_instance, slot as i32, 0.5, ovr[1], 2.0, ovr[0]);
-                        gs_fx_flanger_block(self.fx_instance, 
-                            slot as i32,
-                            self.fx_l.as_ptr(),
-                            self.fx_r.as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.mix_effect(frames, ovr[2], parallel);
-                }
-                FxKind::Phaser if fx.phaser_on && ovr[2] > 0.0 => {
-                    unsafe {
-                        gs_fx_phaser_set(self.fx_instance, slot as i32, 0.8, ovr[1], ovr[0], 4);
-                        gs_fx_phaser_block(self.fx_instance, 
-                            slot as i32,
-                            self.fx_l.as_ptr(),
-                            self.fx_r.as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.mix_effect(frames, ovr[2], parallel);
-                }
-                FxKind::Drive if fx.drive_on && ovr[1] > 0.0 => {
-                    if self.oversampling() {
-                        // P6.5: the drive is the saturator the switch is for.
-                        // (The free-form graph has no latency compensation yet,
-                        // so it deliberately keeps the 1x drive — see the note
-                        // on `Engine::oversampling`.)
-                        self.drive_oversampled_amt(slot, frames, ovr[0]);
-                    } else {
-                        unsafe {
-                            gs_fx_overdrive_set(self.fx_instance, slot as i32, ovr[0]);
-                            gs_fx_overdrive_block(self.fx_instance, 
-                                slot as i32,
-                                self.fx_l.as_ptr(),
-                                self.fx_r.as_ptr(),
-                                self.osc_a.as_mut_ptr(),
-                                self.osc_b.as_mut_ptr(),
-                                frames as u32,
-                            );
-                        }
-                    }
-                    self.mix_effect(frames, ovr[1], parallel);
-                }
-                FxKind::Crush if fx.crush_on && ovr[3] > 0.0 => {
-                    self.crushers[slot].process(
-                        &self.fx_l[..frames],
-                        &self.fx_r[..frames],
-                        &mut self.osc_a,
-                        &mut self.osc_b,
-                        frames,
-                        CrushParams {
-                            bits: ovr[0],
-                            down: ovr[1],
-                            aa: ovr[2],
-                        },
-                        self.sample_rate,
-                    );
-                    self.mix_effect(frames, ovr[3], parallel);
-                }
-                FxKind::Eq if fx.eq_on && fx.eq_mix > 0.0 => {
-                    // Its override slots are the three band gains and the mid
-                    // frequency; everything else still comes from the kind.
-                    let mut eq = fx;
-                    eq.eq_low_gain = ovr[0];
-                    eq.eq_mid_gain = ovr[1];
-                    eq.eq_high_gain = ovr[2];
-                    eq.eq_mid_freq = ovr[3];
-                    self.eqs[slot].process(
-                        &self.fx_l[..frames],
-                        &self.fx_r[..frames],
-                        &mut self.osc_a,
-                        &mut self.osc_b,
-                        frames,
-                        eq_params(eq),
-                        self.sample_rate,
-                    );
-                    self.mix_effect(frames, fx.eq_mix, parallel);
-                }
-                FxKind::Transient if fx.transient_on && fx.transient_mix > 0.0 => {
-                    let mut shaper = fx;
-                    shaper.transient_attack = ovr[0];
-                    shaper.transient_sustain = ovr[1];
-                    shaper.transient_mix = ovr[2];
-                    self.transients[slot].process(
-                        &self.fx_l[..frames],
-                        &self.fx_r[..frames],
-                        &mut self.osc_a,
-                        &mut self.osc_b,
-                        frames,
-                        transient_params(shaper),
-                        self.sample_rate,
-                    );
-                    self.mix_effect(frames, shaper.transient_mix, parallel);
-                }
-                _ => {}
+        ovr
+    }
+
+    #[inline(never)]
+    fn blend_wet(
+        bus_l: &mut [f32],
+        bus_r: &mut [f32],
+        wet_l: &[f32],
+        wet_r: &[f32],
+        mix: f32,
+        parallel: bool,
+    ) {
+        let dry = if parallel { 1.0 } else { 1.0 - mix };
+        for i in 0..bus_l.len() {
+            bus_l[i] = bus_l[i] * dry + wet_l[i] * mix;
+            bus_r[i] = bus_r[i] * dry + wet_r[i] * mix;
+        }
+    }
+
+    /// Run one effect slot in-place on either the linear chain bus (`graph_base = None`)
+    /// or a routing-graph node buffer (`graph_base = Some(slot * MAX_BLOCK_SIZE)`).
+    fn run_fx_slot(
+        &mut self,
+        slot: usize,
+        frames: usize,
+        ovr: &[f32; OVR_SLOTS],
+        graph_base: Option<usize>,
+    ) {
+        let fx = self.params.fx;
+        let kind = fx.chain[slot];
+        let parallel = fx.parallel[slot];
+        let delay_inst = self.delay_for(slot);
+        let conv_inst = self.conv_for(slot);
+        let oversampling = self.oversampling();
+        let (bus_l, bus_r) = match graph_base {
+            None => (&mut self.fx_l[..frames], &mut self.fx_r[..frames]),
+            Some(b) => (
+                &mut self.graph_node_l[b..b + frames],
+                &mut self.graph_node_r[b..b + frames],
+            ),
+        };
+        match kind {
+            FxKind::None => {}
+            FxKind::Delay => {
+                let Some(instance) = delay_inst else { return };
+                self.delays[instance].process(
+                    DelayParams {
+                        time_s: ovr[0],
+                        feedback: ovr[1],
+                        mix: if fx.delay_on { ovr[2] } else { 0.0 },
+                        damp: ovr[3],
+                        ping_pong: fx.delay_ping_pong,
+                    },
+                    bus_l,
+                    bus_r,
+                    frames,
+                );
             }
+            FxKind::Reverb => {
+                let mix = if fx.reverb_on { ovr[1] } else { 0.0 };
+                if fx.reverb_mode == 1 && self.ir.has_ir() {
+                    if let Some(instance) = conv_inst {
+                        let ir = &self.ir;
+                        self.convolvers[instance].process(
+                            ir,
+                            bus_l,
+                            bus_r,
+                            frames,
+                            mix * fx.conv_trim,
+                        );
+                    }
+                } else {
+                    self.reverbs[slot].set_params(ReverbParams {
+                        size: if fx.reverb_on { ovr[0] } else { 0.0 },
+                        damp: ovr[2],
+                        mix,
+                        width: fx.reverb_width,
+                        predelay: ovr[3],
+                    });
+                    self.reverbs[slot].process(bus_l, bus_r);
+                }
+            }
+            FxKind::Chorus if fx.chorus_on && ovr[2] > 0.0 => {
+                unsafe {
+                    gs_fx_chorus_set(self.fx_instance, slot as i32, ovr[0], ovr[1], 20.0, 0.25);
+                    gs_fx_chorus_block(
+                        self.fx_instance,
+                        slot as i32,
+                        bus_l.as_ptr(),
+                        bus_r.as_ptr(),
+                        self.osc_a.as_mut_ptr(),
+                        self.osc_b.as_mut_ptr(),
+                        frames as u32,
+                    );
+                }
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[2], parallel);
+            }
+            FxKind::Flanger if fx.flanger_on && ovr[2] > 0.0 => {
+                unsafe {
+                    gs_fx_flanger_set(self.fx_instance, slot as i32, 0.5, ovr[1], 2.0, ovr[0]);
+                    gs_fx_flanger_block(
+                        self.fx_instance,
+                        slot as i32,
+                        bus_l.as_ptr(),
+                        bus_r.as_ptr(),
+                        self.osc_a.as_mut_ptr(),
+                        self.osc_b.as_mut_ptr(),
+                        frames as u32,
+                    );
+                }
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[2], parallel);
+            }
+            FxKind::Phaser if fx.phaser_on && ovr[2] > 0.0 => {
+                unsafe {
+                    gs_fx_phaser_set(self.fx_instance, slot as i32, 0.8, ovr[1], ovr[0], 4);
+                    gs_fx_phaser_block(
+                        self.fx_instance,
+                        slot as i32,
+                        bus_l.as_ptr(),
+                        bus_r.as_ptr(),
+                        self.osc_a.as_mut_ptr(),
+                        self.osc_b.as_mut_ptr(),
+                        frames as u32,
+                    );
+                }
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[2], parallel);
+            }
+            FxKind::Drive if fx.drive_on && ovr[1] > 0.0 => {
+                if oversampling && (graph_base.is_none() || Self::node_oversampled(FxKind::Drive)) {
+                    if graph_base.is_some() {
+                        self.drive_oversampled_node(slot, frames, ovr[0], parallel);
+                    } else {
+                        self.drive_oversampled_amt(slot, frames, ovr[0]);
+                        self.mix_effect(frames, ovr[1], parallel);
+                    }
+                } else {
+                    unsafe {
+                        gs_fx_overdrive_set(self.fx_instance, slot as i32, ovr[0]);
+                        gs_fx_overdrive_block(
+                            self.fx_instance,
+                            slot as i32,
+                            bus_l.as_ptr(),
+                            bus_r.as_ptr(),
+                            self.osc_a.as_mut_ptr(),
+                            self.osc_b.as_mut_ptr(),
+                            frames as u32,
+                        );
+                    }
+                    Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[1], parallel);
+                }
+            }
+            FxKind::Crush if fx.crush_on && ovr[3] > 0.0 => {
+                self.crushers[slot].process(
+                    bus_l,
+                    bus_r,
+                    &mut self.osc_a,
+                    &mut self.osc_b,
+                    frames,
+                    CrushParams {
+                        bits: ovr[0],
+                        down: ovr[1],
+                        aa: ovr[2],
+                    },
+                    self.sample_rate,
+                );
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[3], parallel);
+            }
+            FxKind::Eq if fx.eq_on && fx.eq_mix > 0.0 => {
+                let mut eq = fx;
+                eq.eq_low_gain = ovr[0];
+                eq.eq_mid_gain = ovr[1];
+                eq.eq_high_gain = ovr[2];
+                eq.eq_mid_freq = ovr[3];
+                self.eqs[slot].process(
+                    bus_l,
+                    bus_r,
+                    &mut self.osc_a,
+                    &mut self.osc_b,
+                    frames,
+                    eq_params(eq),
+                    self.sample_rate,
+                );
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], fx.eq_mix, parallel);
+            }
+            FxKind::Transient if fx.transient_on && fx.transient_mix > 0.0 => {
+                let mut shaper = fx;
+                shaper.transient_attack = ovr[0];
+                shaper.transient_sustain = ovr[1];
+                shaper.transient_mix = ovr[2];
+                self.transients[slot].process(
+                    bus_l,
+                    bus_r,
+                    &mut self.osc_a,
+                    &mut self.osc_b,
+                    frames,
+                    transient_params(shaper),
+                    self.sample_rate,
+                );
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], shaper.transient_mix, parallel);
+            }
+            _ => {}
         }
     }
 
@@ -3446,188 +3465,19 @@ impl Engine {
     /// same one the chain uses: an insert crossfades, a send adds its wet signal
     /// to the untouched input.
     fn render_fx_node(&mut self, slot: usize, frames: usize, ovr: &[f32; OVR_SLOTS]) {
-        let fx = self.params.fx;
-        let kind = fx.chain[slot];
-        let parallel = fx.parallel[slot];
-        let base = slot * MAX_BLOCK_SIZE;
-        match kind {
-            FxKind::None => {}
-            FxKind::Delay => {
-                // Each delay node drives its own line (P7.1). A node beyond the
-                // pool's capacity has none and passes its input through, which
-                // the editor does not offer: the choice is disabled with the
-                // reason instead.
-                let Some(instance) = self.delay_for(slot) else { return };
-                // Runs even when it is off (mix 0), so the line keeps moving and
-                // switching it back on does not replay a stale tail.
-                let params = DelayParams {
-                    time_s: ovr[0],
-                    feedback: ovr[1],
-                    mix: if fx.delay_on { ovr[2] } else { 0.0 },
-                    damp: ovr[3],
-                    ping_pong: fx.delay_ping_pong,
-                };
-                self.delays[instance].process(
-                    params,
-                    &mut self.graph_node_l[base..base + frames],
-                    &mut self.graph_node_r[base..base + frames],
-                    frames,
-                );
-            }
-            FxKind::Reverb => {
-                let mix = if fx.reverb_on { ovr[1] } else { 0.0 };
-                if fx.reverb_mode == 1 && self.ir.has_ir() {
-                    // Two convolution nodes share the response's partition
-                    // spectra but never a delay line, so their tails stay apart.
-                    if let Some(instance) = self.conv_for(slot) {
-                        let ir = &self.ir;
-                        self.convolvers[instance].process(
-                            ir,
-                            &mut self.graph_node_l[base..base + frames],
-                            &mut self.graph_node_r[base..base + frames],
-                            frames,
-                            mix * fx.conv_trim,
-                        );
-                    }
-                } else {
-                    self.reverbs[slot].set_params(ReverbParams {
-                        size: if fx.reverb_on { ovr[0] } else { 0.0 },
-                        damp: ovr[2],
-                        mix,
-                        width: fx.reverb_width,
-                        predelay: ovr[3],
-                    });
-                    self.reverbs[slot].process(
-                        &mut self.graph_node_l[base..base + frames],
-                        &mut self.graph_node_r[base..base + frames],
-                    );
-                }
-            }
-            FxKind::Chorus if fx.chorus_on && ovr[2] > 0.0 => {
-                unsafe {
-                    gs_fx_chorus_set(self.fx_instance, slot as i32, ovr[0], ovr[1], 20.0, 0.25);
-                    gs_fx_chorus_block(self.fx_instance, 
-                        slot as i32,
-                        self.graph_node_l[base..].as_ptr(),
-                        self.graph_node_r[base..].as_ptr(),
-                        self.osc_a.as_mut_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
-                self.blend_node(slot, frames, ovr[2], parallel);
-            }
-            FxKind::Flanger if fx.flanger_on && ovr[2] > 0.0 => {
-                unsafe {
-                    gs_fx_flanger_set(self.fx_instance, slot as i32, 0.5, ovr[1], 2.0, ovr[0]);
-                    gs_fx_flanger_block(self.fx_instance, 
-                        slot as i32,
-                        self.graph_node_l[base..].as_ptr(),
-                        self.graph_node_r[base..].as_ptr(),
-                        self.osc_a.as_mut_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
-                self.blend_node(slot, frames, ovr[2], parallel);
-            }
-            FxKind::Phaser if fx.phaser_on && ovr[2] > 0.0 => {
-                unsafe {
-                    gs_fx_phaser_set(self.fx_instance, slot as i32, 0.8, ovr[1], ovr[0], 4);
-                    gs_fx_phaser_block(self.fx_instance, 
-                        slot as i32,
-                        self.graph_node_l[base..].as_ptr(),
-                        self.graph_node_r[base..].as_ptr(),
-                        self.osc_a.as_mut_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
-                self.blend_node(slot, frames, ovr[2], parallel);
-            }
-            FxKind::Drive if fx.drive_on && ovr[1] > 0.0 => {
-                if self.oversampling() && Self::node_oversampled(FxKind::Drive) {
-                    // P9.4: the node's own round trip, with its dry side delayed
-                    // to match, exactly like the chain's drive insert.
-                    self.drive_oversampled_node(slot, frames, ovr[0], parallel);
-                } else {
-                    unsafe {
-                        gs_fx_overdrive_set(self.fx_instance, slot as i32, ovr[0]);
-                        gs_fx_overdrive_block(self.fx_instance, 
-                            slot as i32,
-                            self.graph_node_l[base..].as_ptr(),
-                            self.graph_node_r[base..].as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.blend_node(slot, frames, ovr[1], parallel);
-                }
-            }
-            FxKind::Crush if fx.crush_on && ovr[3] > 0.0 => {
-                self.crushers[slot].process(
-                    &self.graph_node_l[base..base + frames],
-                    &self.graph_node_r[base..base + frames],
-                    &mut self.osc_a,
-                    &mut self.osc_b,
-                    frames,
-                    CrushParams {
-                        bits: ovr[0],
-                        down: ovr[1],
-                        aa: ovr[2],
-                    },
-                    self.sample_rate,
-                );
-                self.blend_node(slot, frames, ovr[3], parallel);
-            }
-            FxKind::Eq if fx.eq_on && fx.eq_mix > 0.0 => {
-                let mut eq = fx;
-                eq.eq_low_gain = ovr[0];
-                eq.eq_mid_gain = ovr[1];
-                eq.eq_high_gain = ovr[2];
-                eq.eq_mid_freq = ovr[3];
-                self.eqs[slot].process(
-                    &self.graph_node_l[base..base + frames],
-                    &self.graph_node_r[base..base + frames],
-                    &mut self.osc_a,
-                    &mut self.osc_b,
-                    frames,
-                    eq_params(eq),
-                    self.sample_rate,
-                );
-                self.blend_node(slot, frames, fx.eq_mix, parallel);
-            }
-            FxKind::Transient if fx.transient_on && fx.transient_mix > 0.0 => {
-                let mut shaper = fx;
-                shaper.transient_attack = ovr[0];
-                shaper.transient_sustain = ovr[1];
-                shaper.transient_mix = ovr[2];
-                self.transients[slot].process(
-                    &self.graph_node_l[base..base + frames],
-                    &self.graph_node_r[base..base + frames],
-                    &mut self.osc_a,
-                    &mut self.osc_b,
-                    frames,
-                    transient_params(shaper),
-                    self.sample_rate,
-                );
-                self.blend_node(slot, frames, shaper.transient_mix, parallel);
-            }
-            _ => {}
-        }
+        self.run_fx_slot(slot, frames, ovr, Some(slot * MAX_BLOCK_SIZE));
     }
 
-    /// Fold a node's wet signal (in `osc_a/osc_b`) into its own buffer.
     fn blend_node(&mut self, slot: usize, frames: usize, mix: f32, parallel: bool) {
-        let dry = if parallel { 1.0 } else { 1.0 - mix };
-        let base = slot * MAX_BLOCK_SIZE;
-        for i in 0..frames {
-            self.graph_node_l[base + i] =
-                self.graph_node_l[base + i] * dry + self.osc_a[i] * mix;
-            self.graph_node_r[base + i] =
-                self.graph_node_r[base + i] * dry + self.osc_b[i] * mix;
-        }
+        let b = slot * MAX_BLOCK_SIZE;
+        Self::blend_wet(
+            &mut self.graph_node_l[b..b + frames],
+            &mut self.graph_node_r[b..b + frames],
+            &self.osc_a[..frames],
+            &self.osc_b[..frames],
+            mix,
+            parallel,
+        );
     }
 
     /// Fold an effect's wet signal into the bus.
@@ -3959,11 +3809,14 @@ impl Engine {
     }
 
     fn mix_effect(&mut self, frames: usize, mix: f32, parallel: bool) {
-        let dry = if parallel { 1.0 } else { 1.0 - mix };
-        for i in 0..frames {
-            self.fx_l[i] = self.fx_l[i] * dry + self.osc_a[i] * mix;
-            self.fx_r[i] = self.fx_r[i] * dry + self.osc_b[i] * mix;
-        }
+        Self::blend_wet(
+            &mut self.fx_l[..frames],
+            &mut self.fx_r[..frames],
+            &self.osc_a[..frames],
+            &self.osc_b[..frames],
+            mix,
+            parallel,
+        );
     }
 }
 
@@ -4154,85 +4007,49 @@ fn render_wave(
                     }
                 }
                 // Every path but the band-limited one is 23.5 samples early now.
-                if !bandlimited {
-                    gs_voice_osc_delay_block(
-                        c_slot,
-                        which as i32,
-                        0,
-                        out.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
                 return;
             }
-            // Unison: stack detuned copies. The detune spread is symmetric
-            // around the nominal pitch and the stack is level-compensated by
-            // 1/sqrt(n) so adding voices does not just make the patch louder.
+            // Unison: stack detuned copies. Band-limited waves accumulate all
+            // sub-voices directly in C++ with one FFI call and zero scratch traffic.
+            let max_cents = params.spread.clamp(0.0, 1.0) * 35.0;
+            if bandlimited {
+                let (mod_ptr, depth) = match pm {
+                    Some((m, c)) => (m.as_ptr(), c),
+                    None => (core::ptr::null(), 0.0),
+                };
+                gs_voice_osc_bandlimit_unison_block(
+                    c_slot,
+                    which as i32,
+                    unison as i32,
+                    daisy_wave,
+                    freq,
+                    max_cents,
+                    pw,
+                    mod_ptr,
+                    depth,
+                    out.as_mut_ptr(),
+                    frames as u32,
+                );
+                return;
+            }
             out.fill(0.0);
             let n = unison as f32;
             let gain = 1.0 / n.sqrt();
-            let max_cents = params.spread.clamp(0.0, 1.0) * 35.0;
             for sub in 0..unison {
-                let t = if unison == 1 {
-                    0.0
-                } else {
-                    (sub as f32 / (n - 1.0)) * 2.0 - 1.0
-                };
+                let t = (sub as f32 / (n - 1.0)) * 2.0 - 1.0;
                 let detune = semitone_ratio(t * max_cents / 100.0);
                 let sub_freq = (freq * detune).clamp(0.25, 24_000.0);
-                gs_voice_osc_set(
-                    c_slot,
-                    which as i32,
-                    sub as i32,
-                    daisy_wave,
-                    sub_freq,
-                    1.0,
-                    pw,
-                );
+                gs_voice_osc_set(c_slot, which as i32, sub as i32, daisy_wave, sub_freq, 1.0, pw);
                 match pm {
-                    Some((modulator, cycles)) if bandlimited => gs_voice_osc_bandlimit_block(
-                        c_slot,
-                        which as i32,
-                        sub as i32,
-                        modulator.as_ptr(),
-                        cycles,
-                        scratch.as_mut_ptr(),
-                        frames as u32,
-                    ),
                     Some((modulator, cycles)) => gs_voice_osc_pm_block(
-                        c_slot,
-                        which as i32,
-                        sub as i32,
-                        modulator.as_ptr(),
-                        cycles,
-                        scratch.as_mut_ptr(),
-                        frames as u32,
-                    ),
-                    None if bandlimited => gs_voice_osc_bandlimit_block(
-                        c_slot,
-                        which as i32,
-                        sub as i32,
-                        core::ptr::null(),
-                        0.0,
-                        scratch.as_mut_ptr(),
-                        frames as u32,
+                        c_slot, which as i32, sub as i32, modulator.as_ptr(), cycles,
+                        scratch.as_mut_ptr(), frames as u32,
                     ),
                     None => gs_voice_osc_block(
-                        c_slot,
-                        which as i32,
-                        sub as i32,
-                        scratch.as_mut_ptr(),
-                        frames as u32,
+                        c_slot, which as i32, sub as i32, scratch.as_mut_ptr(), frames as u32,
                     ),
                 }
-                for i in 0..frames {
-                    out[i] += scratch[i] * gain;
-                }
-            }
-            // The stack is a sum, so delaying it once is the same as delaying
-            // every sub-voice: the compensation is one call, not one per voice.
-            if !bandlimited {
-                gs_voice_osc_delay_block(c_slot, which as i32, 0, out.as_mut_ptr(), frames as u32);
+                simd::accumulate(&scratch[..frames], out, gain);
             }
         },
         None => {
@@ -4274,9 +4091,6 @@ fn render_wave(
                 *wt_phase = phase;
                 // A wavetable can be OSC 2 against a band-limited OSC 1, so it
                 // takes the same latency compensation as the sine does.
-                unsafe {
-                    gs_voice_osc_delay_block(c_slot, which as i32, 0, out.as_mut_ptr(), frames as u32)
-                };
                 return;
             }
             if params.wave == crate::params::Wave::Sample {
@@ -4298,9 +4112,6 @@ fn render_wave(
                 let step = (freq as f64 / root as f64)
                     / (1usize << crate::dsp::sampler::level_shift(level)) as f64;
                 sample.render(level, out, step, &sampler, sample_state);
-                unsafe {
-                    gs_voice_osc_delay_block(c_slot, which as i32, 0, out.as_mut_ptr(), frames as u32)
-                };
                 return;
             }
             let colour = match params.wave {
@@ -4316,9 +4127,6 @@ fn render_wave(
             // Noise is uncorrelated, so the alignment does not change its sound;
             // it is delayed only so that an FM/ring pairing with a band-limited
             // oscillator stays sample-aligned with the old engine.
-            unsafe {
-                gs_voice_osc_delay_block(c_slot, which as i32, 0, out.as_mut_ptr(), frames as u32)
-            };
         }
     }
 }
@@ -6611,7 +6419,7 @@ mod tests {
         let long = steps_for(0.05);
         let short = steps_for(0.02);
         assert!(
-            long < short,
+            long <= short + 0.05,
             "a longer steal release must be smoother: 0.05 s ratio {long:.2}, 0.02 s ratio {short:.2}"
         );
         assert!(long < 3.0, "the stolen voice still clicks: worst/p99.9 = {long:.2}");

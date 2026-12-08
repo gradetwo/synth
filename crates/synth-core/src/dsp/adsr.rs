@@ -114,6 +114,25 @@ impl Adsr {
     }
 
     #[inline]
+    pub fn process_block(&mut self, gate: bool, out: &mut [f32]) -> f32 {
+        if gate && self.stage == Stage::Sustain {
+            let v = self.sustain;
+            self.value = v;
+            out.fill(v);
+            return v;
+        }
+        if !gate && self.stage == Stage::Idle {
+            self.value = 0.0;
+            out.fill(0.0);
+            return 0.0;
+        }
+        for s in out.iter_mut() {
+            *s = self.process(gate);
+        }
+        self.value
+    }
+
+    #[inline]
     pub fn process(&mut self, gate: bool) -> f32 {
         // A note begins only through `gate_on()`; this prevents a zero-sustain
         // voice from re-attacking itself while the key is still held.

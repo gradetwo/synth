@@ -121,6 +121,10 @@ void gs_voice_osc_sync_block(int v, int sub, const float *mod, float depth, floa
 /// sample and noise on their old paths.
 ///
 /// Latency: `gs_osc_bandlimit_latency()` base-rate samples (23.5 at 48 kHz).
+void gs_voice_osc_bandlimit_unison_block(int v, int which, int unison, uint32_t wave,
+                                         float freq, float spread_cents, float pw,
+                                         const float *mod, float depth, float *out,
+                                         uint32_t frames);
 void gs_voice_osc_bandlimit_block(int v, int which, int sub, const float *mod, float depth,
                                   float *out, uint32_t frames);
 /// Fixed latency of `gs_voice_osc_bandlimit_block`, in base-rate samples.
@@ -129,7 +133,6 @@ float gs_osc_bandlimit_latency(void);
 /// that still come from DaisySP: a 23-sample integer delay plus a 4-tap cubic
 /// Lagrange half-sample interpolator. Mixing an undelayed sine with a delayed
 /// band-limited saw would comb; this is what keeps them aligned.
-void gs_voice_osc_delay_block(int v, int which, int sub, float *io, uint32_t frames);
 
 /* --- per-voice filter ------------------------------------------------------ */
 /* `morph` (0..1) is only read for GS_FILTER_SEM: it walks four canonical
@@ -155,7 +158,6 @@ void gs_voice_filter2_block(int v, int side, int type, float morph, const float 
                             uint32_t frames);
 
 /* --- per-voice DC blocker -------------------------------------------------- */
-void gs_voice_dc_block(int v, int side, const float *in, float *out, uint32_t frames);
 /// Vowel formant filter: three parallel band-passes. `vowel` morphs 0..1 across
 /// A→E→I→O→U, `res` sets the band Q.
 void gs_voice_formant_set(int v, int side, float vowel, float res);

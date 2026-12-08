@@ -60,7 +60,7 @@ import {
 import { getUserIr } from '@/audio/ir';
 import { BUILTIN_FX_TEMPLATES, type FxTemplate } from '@/state/fxtemplates';
 import { store } from '@/state/store';
-import { useActiveParams, useSynth } from '@/hooks/useSynth';
+import { useActiveParams, useLayout } from '@/hooks/useSynth';
 import { useViewport } from '@/hooks/useViewport';
 import { haptic, HAPTIC } from '@/hooks/useInputMode';
 import { t } from '@/i18n';
@@ -194,7 +194,7 @@ function kindBaseValue(params: Record<number, number>, kind: FxKind, slot: numbe
 }
 
 export function FxGraphEditor({ onClose }: { onClose: () => void }) {
-  const snapshot = useSynth();
+  const layout = useLayout();
   // The layer the edits go to, not always instance 1 (§一.8): `setParam` writes
   // to the active instance, so a picture read from `state.params` would show A
   // while B was being edited.
@@ -238,14 +238,14 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   const graphOn = (params[Param.FX_GRAPH] ?? 0) >= 0.5;
-  const savedPos = snapshot.layout.fxGraphPos;
+  const savedPos = layout.fxGraphPos;
   /**
    * Effect-graph templates (P7.3). The list lives in the workspace, the
    * built-ins in code; picking one applies its routing to the patch, and the
    * select keeps whatever was picked last so the save/delete buttons line up.
    */
   const [template, setTemplate] = useState('');
-  const userTemplates = snapshot.layout.fxTemplates;
+  const userTemplates = layout.fxTemplates;
   const chosenTemplate = userTemplates.find((entry) => entry.id === template) ?? null;
   const templateLabel = (entry: FxTemplate) => (entry.nameKey ? t(entry.nameKey) : entry.name);
   const applyTemplate = (id: string) => {

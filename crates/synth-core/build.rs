@@ -29,20 +29,6 @@ fn main() {
     let shim = c_bridge.join("shim");
     let shim_cxx = shim.join("cxx");
     let daisysp_src = vendor.join("daisysp").join("Source");
-    let soundpipe = vendor.join("soundpipe");
-
-    // ---------------------------------------------------------------- headers
-    let sp_inc = out_dir.join("sp_include");
-    fs::create_dir_all(&sp_inc).expect("create sp_include");
-    let mut header = String::from("#ifndef SOUNDPIPE_H\n#define SOUNDPIPE_H\n");
-    for name in ["base", "delay", "allpass", "comb", "revsc"] {
-        let path = soundpipe.join("h").join(format!("{name}.h"));
-        header.push_str(&fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())));
-        header.push('\n');
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-    header.push_str("#endif\n");
-    write_if_changed(&sp_inc.join("soundpipe.h"), &header);
 
     // ------------------------------------------------------------------ clang
     // SIMD is opt-out so a scalar build can be produced for older Safari.
@@ -73,7 +59,6 @@ fn main() {
         "-Wno-unused-parameter".into(),
         "-Wno-unused-function".into(),
         "-Wno-unused-variable".into(),
-        format!("-I{}", sp_inc.display()),
         format!("-I{}", c_bridge.display()),
         format!("-I{}", shim.display()),
         format!("-I{}", shim_cxx.display()),
@@ -95,24 +80,13 @@ fn main() {
     }
 
     let c_sources = [
-        c_bridge.join("gs_soundpipe.c"),
         c_bridge.join("gs_stubs.c"),
-        soundpipe.join("modules/base.c"),
-        soundpipe.join("modules/delay.c"),
-        soundpipe.join("modules/allpass.c"),
-        soundpipe.join("modules/comb.c"),
-        soundpipe.join("modules/revsc.c"),
     ];
     let cxx_sources = [
         c_bridge.join("gs_daisy.cpp"),
         daisysp_src.join("Synthesis/oscillator.cpp"),
-        daisysp_src.join("Filters/ladder.cpp"),
         daisysp_src.join("Filters/svf.cpp"),
-        daisysp_src.join("Utility/dcblock.cpp"),
-        daisysp_src.join("Effects/chorus.cpp"),
         daisysp_src.join("Effects/flanger.cpp"),
-        daisysp_src.join("Effects/phaser.cpp"),
-        daisysp_src.join("Effects/overdrive.cpp"),
     ];
 
     let obj_dir = out_dir.join("obj");
@@ -165,13 +139,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CLANG");
     println!("cargo:rerun-if-env-changed=AR");
     println!("cargo:rerun-if-changed=build.rs");
-}
-
-fn write_if_changed(path: &Path, contents: &str) {
-    if fs::read_to_string(path).map(|old| old == contents).unwrap_or(false) {
-        return;
-    }
-    fs::write(path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
 }
 
 fn clang_resource_include(clang: &str) -> PathBuf {

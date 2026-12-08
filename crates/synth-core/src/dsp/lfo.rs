@@ -59,9 +59,33 @@ impl Lfo {
 
     /// Fill `out` with the LFO shape over `frames` samples and remember the last
     /// value so per-block consumers can read `self.value`.
+    #[inline(never)]
     pub fn render(&mut self, wave: LfoWave, rate_hz: f32, sample_rate: f32, out: &mut [f32]) {
+        let n = out.len();
+        if n == 0 {
+            return;
+        }
         let inc = (rate_hz / sample_rate).clamp(0.0, 0.5);
         let mut phase = self.phase;
+        if matches!(wave, LfoWave::Sine) && (!self.one_shot || phase + inc * (n as f32) < 1.0) {
+            let p0 = (phase as f64) * core::f64::consts::TAU;
+            let dp = (inc as f64) * core::f64::consts::TAU;
+            let (mut s, mut c) = (p0.sin(), p0.cos());
+            let (si, ci) = (dp.sin(), dp.cos());
+            for sample in out.iter_mut() {
+                *sample = s as f32;
+                let ns = s * ci + c * si;
+                c = c * ci - s * si;
+                s = ns;
+                phase += inc;
+                if phase >= 1.0 {
+                    phase -= 1.0;
+                }
+            }
+            self.phase = phase;
+            self.value = out[n - 1];
+            return;
+        }
         let mut last = self.value;
         for sample in out.iter_mut() {
             last = Self::shape(wave, phase);

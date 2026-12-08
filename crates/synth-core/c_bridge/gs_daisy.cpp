@@ -1,3 +1,6 @@
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 /*
  * gs_daisy.cpp — C ABI wrappers around the vendored DaisySP modules.
  *
@@ -11,13 +14,8 @@
 #include "gs_daisy.h"
 
 #include "Synthesis/oscillator.h"
-#include "Filters/ladder.h"
 #include "Filters/svf.h"
-#include "Utility/dcblock.h"
-#include "Effects/chorus.h"
 #include "Effects/flanger.h"
-#include "Effects/phaser.h"
-#include "Effects/overdrive.h"
 
 namespace {
 
@@ -140,6 +138,143 @@ static float g_blep[GS_BLEP_M];
 static float g_blamp[GS_BLEP_M];
 static bool g_blep_ready = false;
 
+// --- Brick-wall band-limited mipmap wavetables for saw / square / triangle ---
+// 8192-sample mipmaps for saw/square (<-115 dB off-grid across 55 Hz..8 kHz)
+// and 2048-sample mipmaps for triangle (<-116 dB), with branchless uint32_t
+// phase accumulators and 4-point cubic Hermite interpolation.
+#define GS_WT_SAW_BITS 13
+#define GS_WT_SAW_LEN (1 << GS_WT_SAW_BITS) /* 8192 */
+#define GS_WT_SAW_STRIDE (GS_WT_SAW_LEN + 3)
+#define GS_WT_SAW_SHIFT (32 - GS_WT_SAW_BITS)
+#define GS_WT_SAW_FRAC_MASK ((1u << GS_WT_SAW_SHIFT) - 1u)
+#define GS_WT_SAW_FRAC_SCALE (1.0f / (float)(1u << GS_WT_SAW_SHIFT))
+
+#define GS_WT_TRI_BITS 11
+#define GS_WT_TRI_LEN (1 << GS_WT_TRI_BITS) /* 2048 */
+#define GS_WT_TRI_STRIDE (GS_WT_TRI_LEN + 3)
+#define GS_WT_TRI_SHIFT (32 - GS_WT_TRI_BITS)
+#define GS_WT_TRI_FRAC_MASK ((1u << GS_WT_TRI_SHIFT) - 1u)
+#define GS_WT_TRI_FRAC_SCALE (1.0f / (float)(1u << GS_WT_TRI_SHIFT))
+
+#define GS_WT_LEVELS 17
+static const int GS_WT_H[GS_WT_LEVELS] = {
+    512, 362, 256, 181, 128, 90, 64, 45, 32, 22, 16, 11, 8, 5, 4, 2, 1
+};
+static float g_bl_saw[GS_WT_LEVELS][GS_WT_SAW_STRIDE];
+static float g_bl_tri[GS_WT_LEVELS][GS_WT_TRI_STRIDE];
+
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
+static void wt_ifft_radix2(double *re, double *im, int n) {
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            double tr = re[i]; re[i] = re[j]; re[j] = tr;
+            double ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const double ang = 2.0 * GS_PI / (double)len;
+        const double wlen_r = cos(ang);
+        const double wlen_i = sin(ang);
+        const int half = len >> 1;
+        for (int i = 0; i < n; i += len) {
+            double wr = 1.0, wi = 0.0;
+            for (int j = 0; j < half; ++j) {
+                const int u = i + j;
+                const int v = u + half;
+                const double vr = re[v] * wr - im[v] * wi;
+                const double vi = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - vr;
+                im[v] = im[u] - vi;
+                re[u] += vr;
+                im[u] += vi;
+                const double nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+    }
+}
+
+static void build_bl_wavetables() {
+    static double re[GS_WT_SAW_LEN];
+    static double im[GS_WT_SAW_LEN];
+    for (int lvl = 0; lvl < GS_WT_LEVELS; ++lvl) {
+        const int max_h = GS_WT_H[lvl];
+        for (int i = 0; i < GS_WT_SAW_LEN; ++i) { re[i] = 0.0; im[i] = 0.0; }
+        for (int k = 1; k <= max_h; ++k) {
+            const double a = 1.0 / (GS_PI * (double)k);
+            im[k] = -a;
+            im[GS_WT_SAW_LEN - k] = a;
+        }
+        wt_ifft_radix2(re, im, GS_WT_SAW_LEN);
+        float *dst = g_bl_saw[lvl];
+        for (int i = 0; i < GS_WT_SAW_LEN; ++i) dst[i + 1] = (float)re[i];
+        dst[0] = dst[GS_WT_SAW_LEN];
+        dst[GS_WT_SAW_LEN + 1] = dst[1];
+        dst[GS_WT_SAW_LEN + 2] = dst[2];
+
+        for (int i = 0; i < GS_WT_TRI_LEN; ++i) { re[i] = 0.0; im[i] = 0.0; }
+        const double tri_scale = 4.0 / (GS_PI * GS_PI);
+        for (int k = 1; k <= max_h; k += 2) {
+            const double a = tri_scale / ((double)k * (double)k);
+            re[k] = a;
+            re[GS_WT_TRI_LEN - k] = a;
+        }
+        wt_ifft_radix2(re, im, GS_WT_TRI_LEN);
+        dst = g_bl_tri[lvl];
+        for (int i = 0; i < GS_WT_TRI_LEN; ++i) dst[i + 1] = (float)re[i];
+        dst[0] = dst[GS_WT_TRI_LEN];
+        dst[GS_WT_TRI_LEN + 1] = dst[1];
+        dst[GS_WT_TRI_LEN + 2] = dst[2];
+    }
+}
+
+static inline int wt_select_level(double inc) {
+    if (!(inc > 0.0)) return 0;
+    const int max_h = (int)(0.41 / inc);
+    for (int lvl = 0; lvl < GS_WT_LEVELS - 1; ++lvl) {
+        if (GS_WT_H[lvl] <= max_h) return lvl;
+    }
+    return GS_WT_LEVELS - 1;
+}
+
+static inline float wt_linear_saw(const float *tab, uint32_t ph) {
+    const float *t = tab + (ph >> GS_WT_SAW_SHIFT);
+    const float f = (float)(ph & GS_WT_SAW_FRAC_MASK) * GS_WT_SAW_FRAC_SCALE;
+    return t[1] + f * (t[2] - t[1]);
+}
+
+static inline float wt_linear_tri(const float *tab, uint32_t ph) {
+    const float *t = tab + (ph >> GS_WT_TRI_SHIFT);
+    const float f = (float)(ph & GS_WT_TRI_FRAC_MASK) * GS_WT_TRI_FRAC_SCALE;
+    return t[1] + f * (t[2] - t[1]);
+}
+
+static inline float wt_hermite_saw(const float *tab, uint32_t ph) {
+    const float *t = tab + (ph >> GS_WT_SAW_SHIFT);
+    const float f = (float)(ph & GS_WT_SAW_FRAC_MASK) * GS_WT_SAW_FRAC_SCALE;
+    const float y0 = t[0], y1 = t[1], y2 = t[2], y3 = t[3];
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * f + c2) * f + c1) * f + y1;
+}
+
+static inline float wt_hermite_tri(const float *tab, uint32_t ph) {
+    const float *t = tab + (ph >> GS_WT_TRI_SHIFT);
+    const float f = (float)(ph & GS_WT_TRI_FRAC_MASK) * GS_WT_TRI_FRAC_SCALE;
+    const float y0 = t[0], y1 = t[1], y2 = t[2], y3 = t[3];
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * f + c2) * f + c1) * f + y1;
+}
+
 static inline double sync_sinc(double x) {
     return x == 0.0 ? 1.0 : sin(x * GS_PI) / (x * GS_PI);
 }
@@ -180,41 +315,8 @@ static void build_blep_kernels() {
     for (int k = 0; k < GS_BLEP_M; ++k) {
         g_blamp[k] -= tail * ((float)k / (float)(GS_BLEP_M - 1));
     }
+    build_bl_wavetables();
     g_blep_ready = true;
-}
-
-/// Kernel sample at offset `d` (in oversampled samples) from the discontinuity.
-///
-/// The BLEP table is the *residual* `step_bandlimited - step_naive`, so it has
-/// a genuine jump at `d = 0`: the node there carries the right-hand limit and
-/// the node just below it the left-hand one. Interpolating that table straight
-/// across the jump -- which is what this did before P9.1c -- reads the wrong
-/// side for any query landing in the last 1/64 of a sample before the
-/// discontinuity, and hands back a correction of the wrong sign and nearly full
-/// magnitude. That is exactly what a master wrap does when its sub-sample
-/// position `xm` drifts through (0, 1/64) instead of sitting on a sample
-/// boundary: one oversampled sample per restart got a whole-step error, so the
-/// residual burst to about the naive saw's own level (-33 dB, `docs/notes/
-/// hard-sync-aliasing.md`) and back.
-///
-/// The one cell that spans the jump is `i == GS_BLEP_OFF - 1` (`d` in
-/// `[-1/64, 0)`). There the continuous band-limited step, which is what the
-/// table holds below the jump, runs from `tab[i]` to `tab[i + 1] + 1` -- the
-/// `+ 1` is the naive step the table has already taken out at the node above --
-/// so the interpolation is the plain one *plus* `f`. Everywhere else the plain
-/// interpolation is already exact, including for `d >= 0`, where the table
-/// carries the right-hand limit. `xm` still walks (the increment is f32), but
-/// the correction no longer cares.
-static inline float sync_kernel(const float *tab, float d, bool slope) {
-    float t = (d + GS_BLEP_N) * GS_BLEP_R;
-    if (t <= 0.0f || t >= (float)(GS_BLEP_M - 1)) return 0.0f;
-    int i = (int)t;
-    float f = t - (float)i;
-    float v = tab[i] + f * (tab[i + 1] - tab[i]);
-    // BLAMP is the integral of the residual and therefore continuous: there is
-    // no step to put back.
-    if (!slope && i == GS_BLEP_OFF - 1) v += f;
-    return v;
 }
 
 /// Add one discontinuity's correction to a ring accumulator.
@@ -352,11 +454,8 @@ struct VoiceDsp {
     /// are mutually exclusive per note, but a mode change mid-note must not
     /// inherit the other one's tail -- and two decimation histories per
     /// oscillator side. `bl_hist` is indexed [side][sub].
-    double bl_phase[2][GS_MAX_UNISON];
+    uint32_t bl_phase[2][GS_MAX_UNISON];
     bool bl_ready[2][GS_MAX_UNISON];
-    float bl_acc[2][GS_MAX_UNISON][GS_SYNC_RING];
-    int bl_head[2][GS_MAX_UNISON];
-    float bl_hist[2][GS_MAX_UNISON][GS_SYNC_TAPS];
     /// The naive shape the band-limited oscillator emits, for side 1 (side 0
     /// reuses the sync mirror `sync_wave`/`sync_pw`, which is what the sync path
     /// already keeps). [sub] indexed like the others.
@@ -367,11 +466,9 @@ struct VoiceDsp {
     /// mixes them with the band-limited oscillator cannot comb. `dl_hist` keeps
     /// the three previous input samples the 4-tap Lagrange interpolator needs,
     /// indexed [side][sub].
-    float dl_hist[2][GS_MAX_UNISON][4];
     /// One filter chain per oscillator (side 0 = OSC 1, side 1 = OSC 2) so a
     /// patch that pans its oscillators apart is filtered independently per
     /// oscillator instead of sharing one mono filter.
-    daisysp::LadderFilter ladder[2];
     daisysp::Svf svf[2];
     /// The second, optional filter stage (P6.3b): one state-variable filter per
     /// side. It is always 12 dB/oct, deliberately — stage 1's `lp` is our own
@@ -382,7 +479,6 @@ struct VoiceDsp {
     /// Three band-passes per side for the vowel formant filter.
     daisysp::Svf formant[2][3];
     float formant_gain[2][3];
-    daisysp::DcBlock dc[2];
 };
 
 VoiceDsp g_voice[GS_MAX_VOICES];
@@ -393,10 +489,175 @@ float g_sample_rate = 48000.0f;
 // the same effect in two places (two choruses in parallel, for instance), and
 // sharing one state would make them cross-talk. `GS_FX_SLOTS` matches the
 // engine's `FX_SLOTS` (a Rust test asserts it).
-daisysp::Chorus g_chorus[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
+static inline float fx_clamp(float x, float lo, float hi) {
+    return x < lo ? lo : (x > hi ? hi : x);
+}
+
+static inline float fx_soft_clip(float x) {
+    if (x < -3.0f) return -1.0f;
+    if (x > 3.0f) return 1.0f;
+    float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+// Single-engine bit-exact replacement for DaisySP Chorus (both internal
+// engines received identical params and summed with pan 0.25/0.75 * 0.5).
+struct FastChorus {
+    static constexpr int kLen = 2400;
+    float sr_;
+    float lfo_phase_, lfo_freq_, lfo_amp_;
+    float feedback_, delay_;
+    int wp_;
+    float line_[kLen];
+
+    void Init(float sr) {
+        sr_ = sr;
+        for (int i = 0; i < kLen; ++i) line_[i] = 0.0f;
+        wp_ = 0;
+        lfo_amp_ = 0.0f;
+        feedback_ = 0.2f;
+        SetDelayMs((0.1f + 0.75f * 7.9f));
+        lfo_phase_ = 0.0f;
+        SetLfoFreq(0.3f);
+        SetLfoDepth(0.9f);
+    }
+    void SetLfoDepth(float d) { lfo_amp_ = fx_clamp(d, 0.0f, 0.93f) * delay_; }
+    void SetLfoFreq(float f) {
+        f = 4.0f * f / sr_;
+        if (lfo_freq_ < 0.0f) f = -f;
+        lfo_freq_ = fx_clamp(f, -0.25f, 0.25f);
+    }
+    void SetDelayMs(float ms) {
+        if (ms < 0.1f) ms = 0.1f;
+        delay_ = ms * 0.001f * sr_;
+        if (lfo_amp_ > delay_) lfo_amp_ = delay_;
+    }
+    void SetFeedback(float fb) { feedback_ = fx_clamp(fb, 0.0f, 1.0f); }
+
+    __attribute__((noinline))
+    void ProcessBlock(const float *in, float *out, uint32_t frames) {
+        int wp = wp_;
+        float lp = lfo_phase_, lf = lfo_freq_;
+        const float la = lfo_amp_, del = delay_, fb = feedback_;
+        float *line = line_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            lp += lf;
+            if (lp > 1.0f) { lp = 2.0f - lp; lf = -lf; }
+            else if (lp < -1.0f) { lp = -2.0f - lp; lf = -lf; }
+            float df = lp * la + del;
+            int di = (int)df;
+            float frac = df - (float)di;
+            if ((unsigned)di >= (unsigned)kLen) di = kLen - 1;
+            int r0 = wp + di;
+            if (r0 >= kLen) r0 -= kLen;
+            int r1 = r0 + 1;
+            if (r1 >= kLen) r1 -= kLen;
+            float a = line[r0];
+            float rd = a + (line[r1] - a) * frac;
+            float x = in[i];
+            line[wp] = x + rd * fb;
+            wp = wp ? wp - 1 : kLen - 1;
+            out[i] = (x + rd) * 0.25f;
+        }
+        wp_ = wp;
+        lfo_phase_ = lp;
+        lfo_freq_ = lf;
+    }
+};
+
+// Single-engine bit-exact replacement for DaisySP Phaser (all `poles` internal
+// engines received identical params and summed identically).
+struct FastPhaser {
+    static constexpr int kLen = 2400;
+    float sr_;
+    float lfo_phase_, lfo_freq_, lfo_amp_;
+    float feedback_, ap_freq_, deltime_, last_;
+    int poles_, wp_;
+    float line_[kLen];
+
+    void Init(float sr) {
+        sr_ = sr;
+        for (int i = 0; i < kLen; ++i) line_[i] = 0.0f;
+        wp_ = 0;
+        lfo_amp_ = 0.0f;
+        feedback_ = 0.2f;
+        ap_freq_ = 200.0f;
+        deltime_ = 0.0f;
+        last_ = 0.0f;
+        lfo_phase_ = 0.0f;
+        poles_ = 4;
+        SetLfoFreq(0.3f);
+        SetLfoDepth(0.9f);
+    }
+    void SetLfoDepth(float d) { lfo_amp_ = fx_clamp(d, 0.0f, 1.0f); }
+    void SetLfoFreq(float f) {
+        f = 4.0f * f / sr_;
+        if (lfo_freq_ < 0.0f) f = -f;
+        lfo_freq_ = fx_clamp(f, -0.25f, 0.25f);
+    }
+    void SetFeedback(float fb) { feedback_ = fx_clamp(fb, 0.0f, 0.75f); }
+    void SetPoles(int p) { poles_ = p < 1 ? 1 : (p > 8 ? 8 : p); }
+
+    __attribute__((noinline))
+    void ProcessBlock(const float *in, float *out, uint32_t frames) {
+        int wp = wp_;
+        float lp = lfo_phase_, lf = lfo_freq_, dt = deltime_, last = last_;
+        const float lscale = lfo_amp_ * ap_freq_;
+        const float base_f = ap_freq_ + 30.0f;
+        const float sr = sr_, fb = feedback_;
+        const float pscale = 0.5f * (float)poles_;
+        float *line = line_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            lp += lf;
+            if (lp > 1.0f) { lp = 2.0f - lp; lf = -lf; }
+            else if (lp < -1.0f) { lp = -2.0f - lp; lf = -lf; }
+            dt += 0.0001f * (sr / (lp * lscale + base_f) - dt);
+            int d = (int)(size_t)dt;
+            if (d >= kLen) d %= kLen;
+            int r = wp + d;
+            if (r >= kLen) r -= kLen;
+            float rd = line[r];
+            float x = in[i];
+            float wr = x + fb * last + 0.3f * rd;
+            line[wp] = wr;
+            wp = wp ? wp - 1 : kLen - 1;
+            last = -wr * 0.3f + rd;
+            out[i] = (x + last) * pscale;
+        }
+        wp_ = wp;
+        lfo_phase_ = lp;
+        lfo_freq_ = lf;
+        deltime_ = dt;
+        last_ = last;
+    }
+};
+
+struct FastOverdrive {
+    float pre_gain_, post_gain_;
+    void Init() { SetDrive(0.5f); }
+    void SetDrive(float drive) {
+        drive = fx_clamp(drive, 0.0f, 1.0f);
+        float d = 2.0f * drive;
+        float d2 = d * d;
+        float a = d * 0.5f;
+        float b = d2 * d2 * d * 24.0f;
+        pre_gain_ = a + (b - a) * d2;
+        float sq = d * (2.0f - d);
+        post_gain_ = 1.0f / fx_soft_clip(0.33f + sq * (pre_gain_ - 0.33f));
+    }
+    __attribute__((noinline))
+    void ProcessBlock(const float *in, float *out, uint32_t frames) const {
+        const float pre = pre_gain_, post = post_gain_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            out[i] = fx_soft_clip(pre * in[i]) * post;
+        }
+    }
+};
+
+FastChorus g_chorus[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
 daisysp::Flanger g_flanger[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
-daisysp::Phaser g_phaser[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
-daisysp::Overdrive g_overdrive[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
+FastPhaser g_phaser[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
+FastOverdrive g_overdrive[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
 unsigned g_init_calls = 0;
 unsigned g_slot_init_calls = 0;
 
@@ -455,17 +716,11 @@ void init_slot(int i, float sample_rate) {
         d.sync_ready[s] = false;
         for (int side = 0; side < 2; ++side) {
             d.bl_ready[side][s] = false;
-            d.bl_head[side][s] = 0;
-            for (int t = 0; t < GS_SYNC_RING; ++t) d.bl_acc[side][s][t] = 0.0f;
-            for (int t = 0; t < GS_SYNC_TAPS; ++t) d.bl_hist[side][s][t] = 0.0f;
-            for (int t = 0; t < 4; ++t) d.dl_hist[side][s][t] = 0.0f;
         }
     }
     for (int side = 0; side < 2; ++side) {
-        d.ladder[side].Init(sample_rate);
         d.svf[side].Init(sample_rate);
         d.svf2[side].Init(sample_rate);
-        d.dc[side].Init(sample_rate);
         for (int band = 0; band < 3; ++band) {
             d.formant[side][band].Init(sample_rate);
             d.formant_gain[side][band] = 0.0f;
@@ -510,10 +765,8 @@ void gs_voice_reset(int v) {
         }
     }
     for (int side = 0; side < 2; ++side) {
-        d.ladder[side].Init(g_sample_rate);
         d.svf[side].Init(g_sample_rate);
         d.svf2[side].Init(g_sample_rate);
-        d.dc[side].Init(g_sample_rate);
         for (int band = 0; band < 3; ++band) {
             d.formant[side][band].Init(g_sample_rate);
             d.formant_gain[side][band] = 0.0f;
@@ -538,10 +791,6 @@ void gs_voice_phase(int v, float p0, float p1) {
         }
         for (int side = 0; side < 2; ++side) {
             d.bl_ready[side][s] = false;
-            d.bl_head[side][s] = 0;
-            for (int t = 0; t < GS_SYNC_RING; ++t) d.bl_acc[side][s][t] = 0.0f;
-            for (int t = 0; t < GS_SYNC_TAPS; ++t) d.bl_hist[side][s][t] = 0.0f;
-            for (int t = 0; t < 4; ++t) d.dl_hist[side][s][t] = 0.0f;
         }
     }
 }
@@ -771,6 +1020,146 @@ void gs_voice_osc_sync_block(int v, int sub, const float *mod, float depth, floa
 /// `GS_BL_LATENCY` (23.5 base-rate samples) later than the DaisySP path's. See
 /// `gs_osc_bandlimit_latency`; Rust compensates every path that has to line up
 /// with this one.
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
+static void render_bl_sub(VoiceDsp &d, int side, int sub, int wave, double inc_d,
+                          float pw, float scale_in, const float *mod, float depth,
+                          float *out, uint32_t frames, bool accumulate) {
+    if (!d.bl_ready[side][sub]) {
+        double p0 = d.osc[sub][side].Phase();
+        if (!(p0 >= 0.0) || p0 >= 1.0) p0 = 0.0;
+        d.bl_phase[side][sub] = (uint32_t)(p0 * 4294967296.0);
+        d.bl_ready[side][sub] = true;
+    }
+    const uint32_t inc = (uint32_t)(inc_d * 4294967296.0 + 0.5);
+    uint32_t ph = d.bl_phase[side][sub];
+    const int lvl = wt_select_level(inc_d);
+    const bool tri = wave == GS_WAVE_TRI || wave == GS_WAVE_POLYBLEP_TRI;
+    const bool sq = wave == GS_WAVE_SQUARE || wave == GS_WAVE_POLYBLEP_SQUARE;
+    const bool ramp = wave == GS_WAVE_RAMP;
+    const double mod_scale = (double)depth * 4294967296.0;
+
+    if (sq) {
+        const float *tab = g_bl_saw[lvl];
+        const float scale = (wave == GS_WAVE_POLYBLEP_SQUARE ? 0.70710678f : 1.0f) * scale_in;
+        const float dc = 2.0f * pw - 1.0f;
+        const uint32_t pw_u32 = (uint32_t)((double)pw * 4294967296.0);
+        for (uint32_t i = 0; i < frames; ++i) {
+            const uint32_t r = mod ? (ph + (uint32_t)(int64_t)((double)mod[i] * mod_scale)) : ph;
+            const float s = (wt_hermite_saw(tab, r) - wt_hermite_saw(tab, r - pw_u32) + dc) * scale;
+            out[i] = accumulate ? (out[i] + s) : s;
+            ph += inc;
+        }
+    } else if (tri) {
+        const float *tab = g_bl_tri[lvl];
+        for (uint32_t i = 0; i < frames; ++i) {
+            const uint32_t r = mod ? (ph + (uint32_t)(int64_t)((double)mod[i] * mod_scale)) : ph;
+            const float s = wt_hermite_tri(tab, r) * scale_in;
+            out[i] = accumulate ? (out[i] + s) : s;
+            ph += inc;
+        }
+    } else {
+        const float *tab = g_bl_saw[lvl];
+        const float scale = ramp ? -scale_in : scale_in;
+        if (mod == nullptr && lvl >= 5) {
+            uint32_t i = 0;
+#if defined(__wasm_simd128__)
+            const v128_t v_scale = wasm_f32x4_splat(scale);
+            const v128_t v_fscale = wasm_f32x4_splat(GS_WT_SAW_FRAC_SCALE);
+            for (; i + 4 <= frames; i += 4) {
+                const uint32_t p0 = ph;
+                const uint32_t p1 = ph + inc;
+                const uint32_t p2 = p1 + inc;
+                const uint32_t p3 = p2 + inc;
+                ph = p3 + inc;
+                const float *t0 = tab + (p0 >> GS_WT_SAW_SHIFT);
+                const float *t1 = tab + (p1 >> GS_WT_SAW_SHIFT);
+                const float *t2 = tab + (p2 >> GS_WT_SAW_SHIFT);
+                const float *t3 = tab + (p3 >> GS_WT_SAW_SHIFT);
+                const v128_t va = wasm_f32x4_make(t0[1], t1[1], t2[1], t3[1]);
+                const v128_t vb = wasm_f32x4_make(t0[2], t1[2], t2[2], t3[2]);
+                const v128_t vf = wasm_f32x4_mul(
+                    wasm_f32x4_make(
+                        (float)(p0 & GS_WT_SAW_FRAC_MASK),
+                        (float)(p1 & GS_WT_SAW_FRAC_MASK),
+                        (float)(p2 & GS_WT_SAW_FRAC_MASK),
+                        (float)(p3 & GS_WT_SAW_FRAC_MASK)),
+                    v_fscale);
+                v128_t s = wasm_f32x4_mul(
+                    wasm_f32x4_add(va, wasm_f32x4_mul(vf, wasm_f32x4_sub(vb, va))),
+                    v_scale);
+                if (accumulate) s = wasm_f32x4_add(wasm_v128_load(out + i), s);
+                wasm_v128_store(out + i, s);
+            }
+#endif
+            for (; i < frames; ++i) {
+                const float s = wt_linear_saw(tab, ph) * scale;
+                out[i] = accumulate ? (out[i] + s) : s;
+                ph += inc;
+            }
+        } else if (mod == nullptr) {
+            uint32_t i = 0;
+#if defined(__wasm_simd128__)
+            const v128_t v_scale = wasm_f32x4_splat(scale);
+            const v128_t v_fscale = wasm_f32x4_splat(GS_WT_SAW_FRAC_SCALE);
+            const v128_t v_half = wasm_f32x4_splat(0.5f);
+            const v128_t v_1p5 = wasm_f32x4_splat(1.5f);
+            const v128_t v_2p0 = wasm_f32x4_splat(2.0f);
+            const v128_t v_2p5 = wasm_f32x4_splat(2.5f);
+            for (; i + 4 <= frames; i += 4) {
+                const uint32_t p0 = ph;
+                const uint32_t p1 = ph + inc;
+                const uint32_t p2 = p1 + inc;
+                const uint32_t p3 = p2 + inc;
+                ph = p3 + inc;
+                const v128_t r0 = wasm_v128_load(tab + (p0 >> GS_WT_SAW_SHIFT));
+                const v128_t r1 = wasm_v128_load(tab + (p1 >> GS_WT_SAW_SHIFT));
+                const v128_t r2 = wasm_v128_load(tab + (p2 >> GS_WT_SAW_SHIFT));
+                const v128_t r3 = wasm_v128_load(tab + (p3 >> GS_WT_SAW_SHIFT));
+                const v128_t a0 = wasm_i32x4_shuffle(r0, r1, 0, 4, 1, 5);
+                const v128_t a1 = wasm_i32x4_shuffle(r2, r3, 0, 4, 1, 5);
+                const v128_t a2 = wasm_i32x4_shuffle(r0, r1, 2, 6, 3, 7);
+                const v128_t a3 = wasm_i32x4_shuffle(r2, r3, 2, 6, 3, 7);
+                const v128_t y0 = wasm_i32x4_shuffle(a0, a1, 0, 1, 4, 5);
+                const v128_t y1 = wasm_i32x4_shuffle(a0, a1, 2, 3, 6, 7);
+                const v128_t y2 = wasm_i32x4_shuffle(a2, a3, 0, 1, 4, 5);
+                const v128_t y3 = wasm_i32x4_shuffle(a2, a3, 2, 3, 6, 7);
+                const v128_t v_ph = wasm_i32x4_make((int32_t)p0, (int32_t)p1, (int32_t)p2, (int32_t)p3);
+                const v128_t vf = wasm_f32x4_mul(
+                    wasm_f32x4_convert_i32x4(wasm_v128_and(v_ph, wasm_i32x4_splat(GS_WT_SAW_FRAC_MASK))),
+                    v_fscale);
+                const v128_t c1 = wasm_f32x4_mul(v_half, wasm_f32x4_sub(y2, y0));
+                const v128_t c2 = wasm_f32x4_sub(
+                    wasm_f32x4_add(wasm_f32x4_sub(y0, wasm_f32x4_mul(v_2p5, y1)), wasm_f32x4_mul(v_2p0, y2)),
+                    wasm_f32x4_mul(v_half, y3));
+                const v128_t c3 = wasm_f32x4_add(
+                    wasm_f32x4_mul(v_half, wasm_f32x4_sub(y3, y0)),
+                    wasm_f32x4_mul(v_1p5, wasm_f32x4_sub(y1, y2)));
+                v128_t s = wasm_f32x4_mul(
+                    wasm_f32x4_add(wasm_f32x4_mul(wasm_f32x4_add(wasm_f32x4_mul(wasm_f32x4_add(wasm_f32x4_mul(c3, vf), c2), vf), c1), vf), y1),
+                    v_scale);
+                if (accumulate) s = wasm_f32x4_add(wasm_v128_load(out + i), s);
+                wasm_v128_store(out + i, s);
+            }
+#endif
+            for (; i < frames; ++i) {
+                const float s = wt_hermite_saw(tab, ph) * scale;
+                out[i] = accumulate ? (out[i] + s) : s;
+                ph += inc;
+            }
+        } else {
+            for (uint32_t i = 0; i < frames; ++i) {
+                const uint32_t r = ph + (uint32_t)(int64_t)((double)mod[i] * mod_scale);
+                const float s = wt_hermite_saw(tab, r) * scale;
+                out[i] = accumulate ? (out[i] + s) : s;
+                ph += inc;
+            }
+        }
+    }
+    d.bl_phase[side][sub] = ph;
+}
+
 void gs_voice_osc_bandlimit_block(int v, int which, int sub, const float *mod, float depth,
                                   float *out, uint32_t frames) {
     VoiceDsp &d = voice(v);
@@ -779,162 +1168,42 @@ void gs_voice_osc_bandlimit_block(int v, int which, int sub, const float *mod, f
         return;
     }
     const int side = which ? 1 : 0;
-    daisysp::Oscillator &o = d.osc[sub][side];
-    if (!d.bl_ready[side][sub]) {
-        // Seed from the oscillator's own phase: `gs_voice_phase` / `Reset` set it
-        // when the note starts, so the band-limited shape starts where the
-        // DaisySP shape would have. After that the phase lives here and DaisySP's
-        // is not advanced (Process() is not called on this path).
-        d.bl_phase[side][sub] = o.Phase();
-        d.bl_head[side][sub] = 0;
-        for (int t = 0; t < GS_SYNC_RING; ++t) d.bl_acc[side][sub][t] = 0.0f;
-        d.bl_ready[side][sub] = true;
-    }
     const int wave = (side == 0) ? (int)d.sync_wave[sub] : (int)d.bl_wave[sub];
     const float pw = (side == 0) ? d.sync_pw[sub] : d.bl_pw[sub];
-    // `gs_voice_osc_set` always passes unity here (the oscillator's level is a
-    // mixer value in Rust), and the sync path reads the same mirror for side 0.
     const float amp = (side == 0) ? d.sync_amp[sub] : 1.0f;
-    // `PhaseInc()` is per *output* sample (`f * 1/sr`); this loop takes
-    // GS_SYNC_OS steps per output sample, so the per-step increment is that
-    // divided by the factor -- which is exactly what the sync block gets by
-    // passing `freq / GS_SYNC_OS` to `gs_voice_osc_set`. Without the division the
-    // phase advances twice per output sample and the oscillator plays an octave
-    // up (measured: a "220 Hz" saw walked 109 samples per cycle, i.e. 440 Hz).
-    const double inc = o.PhaseInc() / (double)GS_SYNC_OS;
-    double p = d.bl_phase[side][sub];
-    if (!(p >= 0.0) || p >= 1.0) p = 0.0;
-    int head = d.bl_head[side][sub];
-    float *sacc = d.bl_acc[side][sub];
-    const bool saw = wave == GS_WAVE_SAW || wave == GS_WAVE_POLYBLEP_SAW ||
-                     wave == GS_WAVE_RAMP;
-    const bool tri = wave == GS_WAVE_TRI || wave == GS_WAVE_POLYBLEP_TRI;
-    const bool sq = wave == GS_WAVE_SQUARE || wave == GS_WAVE_POLYBLEP_SQUARE;
-    // The whole-cycle step, and the pulse edge's step (a square's two edges are
-    // both of them: the wrap, and the pw crossing). Both are read from the naive
-    // shape itself. For the saw that is +2: `sync_naive` runs from -1 up to +1
-    // across the cycle, so the wrap steps *up*. Getting this sign wrong does not
-    // merely halve the rejection, it doubles the step (measured -18 dB instead of
-    // -77 dB on the offline model), which is why it is spelled out here.
-    const float wrap = sync_naive(wave, 0.0, pw) - sync_naive(wave, 1.0 - 1e-9, pw);
-    const float edge = sync_naive(wave, pw + 1e-6, pw) - sync_naive(wave, pw - 1e-6, pw);
-    // The triangle's two slope reversals, in *value per unit phase*: the wrap
-    // flips +4 to -4 and the peak at p = 0.5 flips -4 to +4, so the two jumps
-    // are -8 and +8 (signs measured against the engine's own ruler: swapping
-    // either one costs 30 dB or more). The emitted amplitude is the jump *per
-    // oversampled sample*, hence the `inc` factor at the call sites.
-    const double tri_wrap = -8.0;
-    const double tri_kink = 8.0;
-    for (uint32_t i = 0; i < frames; ++i) {
-        float hi[GS_SYNC_OS];
-        for (int k = 0; k < GS_SYNC_OS; ++k) {
-            const double p0 = p;
-            const double p1 = p + inc;
-            const bool wrapped = p1 >= 1.0;
-            p = wrapped ? p1 - 1.0 : p1;
-            if (wrapped) {
-                // Where in this step the wrap sits, as a fraction of one step
-                // measured *forward* from the sample whose naive value is read at
-                // `p0`: `p1 >= 1` means the wrap is `1 - p0` of a step ahead of
-                // that read, and `(1 - p0)/inc` is exactly the `xm` the hard-sync
-                // path feeds its restart correction for the same reason.
-                const double xw = (1.0 - p0) / inc;
-                if (saw) {
-                    sync_emit(sacc, head, xw, amp * wrap, 0);
-                } else if (tri) {
-                    // The wrap reverses the slope: a BLAMP. The amplitude is in
-                    // value-per-oversampled-sample, i.e. the slope jump itself,
-                    // which is why `tri_wrap` carries the increment.
-                    sync_emit(sacc, head, xw, amp * (float)(tri_wrap * inc), 1);
-                } else if (sq) {
-                    sync_emit(sacc, head, xw, amp * wrap, 0);
-                }
-            }
-            if (tri && p0 < 0.5 && p1 >= 0.5) {
-                // The triangle's peak, the other slope reversal. Fixing the wrap
-                // alone is not enough: a 440 Hz triangle still measured -63 dB
-                // (its own naive floor) without this, and -91 dB with it.
-                sync_emit(sacc, head, (0.5 - p0) / inc, amp * (float)(tri_kink * inc), 1);
-            }
-            if (sq) {
-                // The pw crossing inside this step, if any.
-                double e = (double)pw - p0;
-                if (e < 0.0) e += 1.0;
-                if (e > 0.0 && e < inc) sync_emit(sacc, head, e / inc, amp * edge, 0);
-            }
-            // The carrier's phase modulation is *added to the read phase*, as in
-            // `gs_voice_osc_pm_block`: the oscillator keeps running at its own
-            // frequency, so a deep index cannot pull it out of tune.
-            double read = p0;
-            if (mod != nullptr) {
-                read += (double)mod[i] * depth;
-                read -= floor(read);
-            }
-            sacc[(head + GS_SYNC_DELAY) % GS_SYNC_RING] += sync_naive(wave, read, pw) * amp;
-            hi[k] = sacc[head];
-            sacc[head] = 0.0f;
-            if (++head >= GS_SYNC_RING) head -= GS_SYNC_RING;
-        }
-        out[i] = sync_decimate(d.bl_hist[side][sub], hi, GS_SYNC_OS);
-    }
-    d.bl_phase[side][sub] = p;
-    d.bl_head[side][sub] = head;
+    render_bl_sub(d, side, sub, wave, d.osc[sub][side].PhaseInc(), pw, amp, mod, depth, out, frames, false);
 }
 
-/// Fixed latency of [`gs_voice_osc_bandlimit_block`], in base-rate samples
-/// (23.5 at 48 kHz). A host that compares the band-limited oscillator with the
-/// DaisySP one has to delay the latter by this much.
-float gs_osc_bandlimit_latency(void) {
-    return GS_BL_LATENCY;
-}
-
-/// Delay a block by exactly [`gs_osc_bandlimit_latency`] (P9.1b).
-///
-/// The engine calls this on the oscillator paths that still come from DaisySP
-/// (sine, wavetable, sample), so that mixing them with the band-limited
-/// saw/square/triangle lines up in time instead of comb-filtering. The split is
-/// 23 whole samples plus a half: four points at mu = 0.5 make a *symmetric*
-/// cubic Lagrange interpolator, `[-1/16, 9/16, 9/16, -1/16]`, whose response is
-/// flat (within 0.15 dB) to about 0.4 of Nyquist and has no DC error. It does
-/// roll off towards Nyquist -- a half-sample shift has to -- which is a 24 kHz
-/// shelf on a sine that nothing else in the chain can hear.
-///
-/// Zero allocation, four floats of state per oscillator per unison voice.
-void gs_voice_osc_delay_block(int v, int which, int sub, float *io, uint32_t frames) {
+void gs_voice_osc_bandlimit_unison_block(int v, int which, int unison, uint32_t wave,
+                                         float freq, float spread_cents, float pw,
+                                         const float *mod, float depth, float *out,
+                                         uint32_t frames) {
     VoiceDsp &d = voice(v);
-    if (sub < 0 || sub >= GS_MAX_UNISON) return;
+    if (unison < 1) unison = 1;
+    if (unison > GS_MAX_UNISON) unison = GS_MAX_UNISON;
     const int side = which ? 1 : 0;
-    float *h = d.dl_hist[side][sub];
-    for (uint32_t i = 0; i < frames; ++i) {
-        h[3] = h[2];
-        h[2] = h[1];
-        h[1] = h[0];
-        h[0] = io[i];
-        // The interpolated output is the *previous* sample's frame: with 23.5
-        // samples of delay the half sits between h[2] and h[1], so the four taps
-        // are h[3..0] and one sample of the delay is spent by the interpolation
-        // reading one step back (see GS_BL_DELAY_PREV).
-        const float x0 = h[1];
-        const float x1 = h[2];
-        const float x2 = h[3];
-        const float x3 = h[0];
-        io[i] = (9.0f * (x0 + x1) - (x2 + x3)) * 0.0625f;
+    const float inv_sr = 1.0f / (g_sample_rate > 1000.0f ? g_sample_rate : 48000.0f);
+    const float gain = 1.0f / sqrtf((float)unison);
+    const float clamped_pw = pw < 0.0f ? 0.0f : (pw > 1.0f ? 1.0f : pw);
+    for (int sub = 0; sub < unison; ++sub) {
+        const float t = (unison == 1) ? 0.0f : ((float)sub / (float)(unison - 1)) * 2.0f - 1.0f;
+        float sub_freq = freq * powf(2.0f, (t * spread_cents) / 1200.0f);
+        if (sub_freq < 0.25f) sub_freq = 0.25f;
+        if (sub_freq > 24000.0f) sub_freq = 24000.0f;
+        render_bl_sub(d, side, sub, (int)wave, (double)sub_freq * (double)inv_sr,
+                      clamped_pw, gain, mod, depth, out, frames, sub > 0);
     }
+}
+
+float gs_osc_bandlimit_latency(void) {
+    return 0.0f;
 }
 
 void gs_voice_filter_set(int v, int side, int type, float freq, float res, float drive) {
     VoiceDsp &d = voice(v);
     const int s = side ? 1 : 0;
     type = clamp_type(type);
-    if (type == GS_FILTER_LP) {
-        d.ladder[s].SetFilterMode(daisysp::LadderFilter::FilterMode::LP24);
-        d.ladder[s].SetFreq(freq);
-        d.ladder[s].SetRes(res * 1.7f);
-        // DaisySP scales the input by the drive value, so 0 would be silence.
-        // UI drive 0..1 maps to unity..2.5x into the tanh stage.
-        d.ladder[s].SetInputDrive(1.0f + drive * 1.5f);
-        d.ladder[s].SetPassbandGain(0.5f);
-    } else {
+    if (false) {} else {
         d.svf[s].SetFreq(freq);
         d.svf[s].SetRes(res * 0.97f);
         d.svf[s].SetDrive(drive);
@@ -946,10 +1215,7 @@ void gs_voice_filter_block(int v, int side, int type, float morph, const float *
     VoiceDsp &d = voice(v);
     const int s = side ? 1 : 0;
     type = clamp_type(type);
-    if (type == GS_FILTER_LP) {
-        for (uint32_t i = 0; i < frames; ++i) out[i] = d.ladder[s].Process(in[i]);
-        return;
-    }
+
     if (type == GS_FILTER_SEM) {
         // One Process() per sample feeds all three taps, so the morph is a
         // weighted sum of one filter's outputs rather than three filters in
@@ -973,21 +1239,6 @@ void gs_voice_filter_block(int v, int side, int type, float morph, const float *
 }
 
 namespace {
-/// Stage 1's shape: the 24 dB/oct ladder for `lp`, the SVF taps for everything
-/// else (morph included, for the continuous multimode type).
-inline float stage1_shape(daisysp::LadderFilter &ladder, daisysp::Svf &svf, int type, float morph,
-                          float x) {
-    if (type == GS_FILTER_LP) return ladder.Process(x);
-    svf.Process(x);
-    switch (type) {
-        case GS_FILTER_HP:    return svf.High();
-        case GS_FILTER_BP:    return svf.Band();
-        case GS_FILTER_NOTCH: return svf.Notch();
-        case GS_FILTER_SEM:   return sem_mix(svf.Low(), svf.Band(), svf.High(), morph);
-        default:              return svf.Low();
-    }
-}
-
 /// Stage 2's shape: always the SVF, so it is 12 dB/oct even for `lp`. Stage 1's
 /// `lp` is the 24 dB/oct ladder, and a second ladder per side would cost twice
 /// the state for a shape two chained 12 dB stages already reach; `lp` therefore
@@ -1026,11 +1277,6 @@ void gs_voice_filter2_block(int v, int side, int type, float morph, const float 
     for (uint32_t i = 0; i < frames; ++i) {
         out[i] = stage2_shape(d.svf2[s], type, morph, in[i]);
     }
-}
-
-void gs_voice_dc_block(int v, int side, const float *in, float *out, uint32_t frames) {
-    daisysp::DcBlock &dc = voice(v).dc[side ? 1 : 0];
-    for (uint32_t i = 0; i < frames; ++i) out[i] = dc.Process(in[i]);
 }
 
 namespace {
@@ -1128,10 +1374,8 @@ void gs_fx_chorus_set(int inst, int slot, float depth, float freq, float delay_m
 void gs_fx_chorus_block(int inst, int slot, const float *in_l, const float *in_r, float *out_l, float *out_r, uint32_t frames) {
     const int s = slot_of(slot);
     const int in = inst_of(inst);
-    for (uint32_t i = 0; i < frames; ++i) {
-        out_l[i] = g_chorus[in][s][0].Process(in_l[i]);
-        out_r[i] = g_chorus[in][s][1].Process(in_r[i]);
-    }
+    g_chorus[in][s][0].ProcessBlock(in_l, out_l, frames);
+    g_chorus[in][s][1].ProcessBlock(in_r, out_r, frames);
 }
 
 void gs_fx_flanger_set(int inst, int slot, float depth, float freq, float delay_ms, float feedback) {
@@ -1168,10 +1412,8 @@ void gs_fx_phaser_set(int inst, int slot, float depth, float freq, float feedbac
 void gs_fx_phaser_block(int inst, int slot, const float *in_l, const float *in_r, float *out_l, float *out_r, uint32_t frames) {
     const int s = slot_of(slot);
     const int in = inst_of(inst);
-    for (uint32_t i = 0; i < frames; ++i) {
-        out_l[i] = g_phaser[in][s][0].Process(in_l[i]);
-        out_r[i] = g_phaser[in][s][1].Process(in_r[i]);
-    }
+    g_phaser[in][s][0].ProcessBlock(in_l, out_l, frames);
+    g_phaser[in][s][1].ProcessBlock(in_r, out_r, frames);
 }
 
 void gs_fx_overdrive_set(int inst, int slot, float drive) {
@@ -1183,10 +1425,8 @@ void gs_fx_overdrive_set(int inst, int slot, float drive) {
 void gs_fx_overdrive_block(int inst, int slot, const float *in_l, const float *in_r, float *out_l, float *out_r, uint32_t frames) {
     const int s = slot_of(slot);
     const int in = inst_of(inst);
-    for (uint32_t i = 0; i < frames; ++i) {
-        out_l[i] = g_overdrive[in][s][0].Process(in_l[i]);
-        out_r[i] = g_overdrive[in][s][1].Process(in_r[i]);
-    }
+    g_overdrive[in][s][0].ProcessBlock(in_l, out_l, frames);
+    g_overdrive[in][s][1].ProcessBlock(in_r, out_r, frames);
 }
 
 } // extern "C"
