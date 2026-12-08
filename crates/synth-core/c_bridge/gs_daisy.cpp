@@ -15,10 +15,7 @@
 
 #include "Synthesis/oscillator.h"
 #include "Filters/svf.h"
-#include "Effects/chorus.h"
 #include "Effects/flanger.h"
-#include "Effects/phaser.h"
-#include "Effects/overdrive.h"
 
 namespace {
 
@@ -492,10 +489,175 @@ float g_sample_rate = 48000.0f;
 // the same effect in two places (two choruses in parallel, for instance), and
 // sharing one state would make them cross-talk. `GS_FX_SLOTS` matches the
 // engine's `FX_SLOTS` (a Rust test asserts it).
-daisysp::Chorus g_chorus[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
+static inline float fx_clamp(float x, float lo, float hi) {
+    return x < lo ? lo : (x > hi ? hi : x);
+}
+
+static inline float fx_soft_clip(float x) {
+    if (x < -3.0f) return -1.0f;
+    if (x > 3.0f) return 1.0f;
+    float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+// Single-engine bit-exact replacement for DaisySP Chorus (both internal
+// engines received identical params and summed with pan 0.25/0.75 * 0.5).
+struct FastChorus {
+    static constexpr int kLen = 2400;
+    float sr_;
+    float lfo_phase_, lfo_freq_, lfo_amp_;
+    float feedback_, delay_;
+    int wp_;
+    float line_[kLen];
+
+    void Init(float sr) {
+        sr_ = sr;
+        for (int i = 0; i < kLen; ++i) line_[i] = 0.0f;
+        wp_ = 0;
+        lfo_amp_ = 0.0f;
+        feedback_ = 0.2f;
+        SetDelayMs((0.1f + 0.75f * 7.9f));
+        lfo_phase_ = 0.0f;
+        SetLfoFreq(0.3f);
+        SetLfoDepth(0.9f);
+    }
+    void SetLfoDepth(float d) { lfo_amp_ = fx_clamp(d, 0.0f, 0.93f) * delay_; }
+    void SetLfoFreq(float f) {
+        f = 4.0f * f / sr_;
+        if (lfo_freq_ < 0.0f) f = -f;
+        lfo_freq_ = fx_clamp(f, -0.25f, 0.25f);
+    }
+    void SetDelayMs(float ms) {
+        if (ms < 0.1f) ms = 0.1f;
+        delay_ = ms * 0.001f * sr_;
+        if (lfo_amp_ > delay_) lfo_amp_ = delay_;
+    }
+    void SetFeedback(float fb) { feedback_ = fx_clamp(fb, 0.0f, 1.0f); }
+
+    __attribute__((noinline))
+    void ProcessBlock(const float *in, float *out, uint32_t frames) {
+        int wp = wp_;
+        float lp = lfo_phase_, lf = lfo_freq_;
+        const float la = lfo_amp_, del = delay_, fb = feedback_;
+        float *line = line_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            lp += lf;
+            if (lp > 1.0f) { lp = 2.0f - lp; lf = -lf; }
+            else if (lp < -1.0f) { lp = -2.0f - lp; lf = -lf; }
+            float df = lp * la + del;
+            int di = (int)df;
+            float frac = df - (float)di;
+            if ((unsigned)di >= (unsigned)kLen) di = kLen - 1;
+            int r0 = wp + di;
+            if (r0 >= kLen) r0 -= kLen;
+            int r1 = r0 + 1;
+            if (r1 >= kLen) r1 -= kLen;
+            float a = line[r0];
+            float rd = a + (line[r1] - a) * frac;
+            float x = in[i];
+            line[wp] = x + rd * fb;
+            wp = wp ? wp - 1 : kLen - 1;
+            out[i] = (x + rd) * 0.25f;
+        }
+        wp_ = wp;
+        lfo_phase_ = lp;
+        lfo_freq_ = lf;
+    }
+};
+
+// Single-engine bit-exact replacement for DaisySP Phaser (all `poles` internal
+// engines received identical params and summed identically).
+struct FastPhaser {
+    static constexpr int kLen = 2400;
+    float sr_;
+    float lfo_phase_, lfo_freq_, lfo_amp_;
+    float feedback_, ap_freq_, deltime_, last_;
+    int poles_, wp_;
+    float line_[kLen];
+
+    void Init(float sr) {
+        sr_ = sr;
+        for (int i = 0; i < kLen; ++i) line_[i] = 0.0f;
+        wp_ = 0;
+        lfo_amp_ = 0.0f;
+        feedback_ = 0.2f;
+        ap_freq_ = 200.0f;
+        deltime_ = 0.0f;
+        last_ = 0.0f;
+        lfo_phase_ = 0.0f;
+        poles_ = 4;
+        SetLfoFreq(0.3f);
+        SetLfoDepth(0.9f);
+    }
+    void SetLfoDepth(float d) { lfo_amp_ = fx_clamp(d, 0.0f, 1.0f); }
+    void SetLfoFreq(float f) {
+        f = 4.0f * f / sr_;
+        if (lfo_freq_ < 0.0f) f = -f;
+        lfo_freq_ = fx_clamp(f, -0.25f, 0.25f);
+    }
+    void SetFeedback(float fb) { feedback_ = fx_clamp(fb, 0.0f, 0.75f); }
+    void SetPoles(int p) { poles_ = p < 1 ? 1 : (p > 8 ? 8 : p); }
+
+    __attribute__((noinline))
+    void ProcessBlock(const float *in, float *out, uint32_t frames) {
+        int wp = wp_;
+        float lp = lfo_phase_, lf = lfo_freq_, dt = deltime_, last = last_;
+        const float lscale = lfo_amp_ * ap_freq_;
+        const float base_f = ap_freq_ + 30.0f;
+        const float sr = sr_, fb = feedback_;
+        const float pscale = 0.5f * (float)poles_;
+        float *line = line_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            lp += lf;
+            if (lp > 1.0f) { lp = 2.0f - lp; lf = -lf; }
+            else if (lp < -1.0f) { lp = -2.0f - lp; lf = -lf; }
+            dt += 0.0001f * (sr / (lp * lscale + base_f) - dt);
+            int d = (int)(size_t)dt;
+            if (d >= kLen) d %= kLen;
+            int r = wp + d;
+            if (r >= kLen) r -= kLen;
+            float rd = line[r];
+            float x = in[i];
+            float wr = x + fb * last + 0.3f * rd;
+            line[wp] = wr;
+            wp = wp ? wp - 1 : kLen - 1;
+            last = -wr * 0.3f + rd;
+            out[i] = (x + last) * pscale;
+        }
+        wp_ = wp;
+        lfo_phase_ = lp;
+        lfo_freq_ = lf;
+        deltime_ = dt;
+        last_ = last;
+    }
+};
+
+struct FastOverdrive {
+    float pre_gain_, post_gain_;
+    void Init() { SetDrive(0.5f); }
+    void SetDrive(float drive) {
+        drive = fx_clamp(drive, 0.0f, 1.0f);
+        float d = 2.0f * drive;
+        float d2 = d * d;
+        float a = d * 0.5f;
+        float b = d2 * d2 * d * 24.0f;
+        pre_gain_ = a + (b - a) * d2;
+        float sq = d * (2.0f - d);
+        post_gain_ = 1.0f / fx_soft_clip(0.33f + sq * (pre_gain_ - 0.33f));
+    }
+    __attribute__((noinline))
+    void ProcessBlock(const float *in, float *out, uint32_t frames) const {
+        const float pre = pre_gain_, post = post_gain_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            out[i] = fx_soft_clip(pre * in[i]) * post;
+        }
+    }
+};
+
+FastChorus g_chorus[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
 daisysp::Flanger g_flanger[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
-daisysp::Phaser g_phaser[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
-daisysp::Overdrive g_overdrive[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
+FastPhaser g_phaser[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
+FastOverdrive g_overdrive[GS_MAX_INSTANCES][GS_FX_SLOTS][2];
 unsigned g_init_calls = 0;
 unsigned g_slot_init_calls = 0;
 
@@ -1211,10 +1373,8 @@ void gs_fx_chorus_set(int inst, int slot, float depth, float freq, float delay_m
 void gs_fx_chorus_block(int inst, int slot, const float *in_l, const float *in_r, float *out_l, float *out_r, uint32_t frames) {
     const int s = slot_of(slot);
     const int in = inst_of(inst);
-    for (uint32_t i = 0; i < frames; ++i) {
-        out_l[i] = g_chorus[in][s][0].Process(in_l[i]);
-        out_r[i] = g_chorus[in][s][1].Process(in_r[i]);
-    }
+    g_chorus[in][s][0].ProcessBlock(in_l, out_l, frames);
+    g_chorus[in][s][1].ProcessBlock(in_r, out_r, frames);
 }
 
 void gs_fx_flanger_set(int inst, int slot, float depth, float freq, float delay_ms, float feedback) {
@@ -1251,10 +1411,8 @@ void gs_fx_phaser_set(int inst, int slot, float depth, float freq, float feedbac
 void gs_fx_phaser_block(int inst, int slot, const float *in_l, const float *in_r, float *out_l, float *out_r, uint32_t frames) {
     const int s = slot_of(slot);
     const int in = inst_of(inst);
-    for (uint32_t i = 0; i < frames; ++i) {
-        out_l[i] = g_phaser[in][s][0].Process(in_l[i]);
-        out_r[i] = g_phaser[in][s][1].Process(in_r[i]);
-    }
+    g_phaser[in][s][0].ProcessBlock(in_l, out_l, frames);
+    g_phaser[in][s][1].ProcessBlock(in_r, out_r, frames);
 }
 
 void gs_fx_overdrive_set(int inst, int slot, float drive) {
@@ -1266,10 +1424,8 @@ void gs_fx_overdrive_set(int inst, int slot, float drive) {
 void gs_fx_overdrive_block(int inst, int slot, const float *in_l, const float *in_r, float *out_l, float *out_r, uint32_t frames) {
     const int s = slot_of(slot);
     const int in = inst_of(inst);
-    for (uint32_t i = 0; i < frames; ++i) {
-        out_l[i] = g_overdrive[in][s][0].Process(in_l[i]);
-        out_r[i] = g_overdrive[in][s][1].Process(in_r[i]);
-    }
+    g_overdrive[in][s][0].ProcessBlock(in_l, out_l, frames);
+    g_overdrive[in][s][1].ProcessBlock(in_r, out_r, frames);
 }
 
 } // extern "C"
