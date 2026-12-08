@@ -207,16 +207,47 @@ export function PlayerPanel({
     };
   }, [open, playlist]);
 
+  const panelRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!open) return;
+    let prev = midiPlayer.getState();
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPlayer(midiPlayer.getState());
-    return midiPlayer.subscribe(setPlayer);
+    setPlayer(prev);
+    const sync = (next: PlayerState) => {
+      if (panelRef.current) {
+        panelRef.current.style.setProperty('--playhead', `${playheadPercent(next.time, next.duration)}%`);
+      }
+      if (
+        next.playing !== prev.playing ||
+        next.loop !== prev.loop ||
+        next.metronome !== prev.metronome ||
+        next.countIn !== prev.countIn ||
+        next.rate !== prev.rate ||
+        next.transpose !== prev.transpose ||
+        next.duration !== prev.duration ||
+        next.loopStart !== prev.loopStart ||
+        next.loopEnd !== prev.loopEnd
+      ) {
+        prev = next;
+        setPlayer(next);
+      }
+    };
+    sync(prev);
+    return midiPlayer.subscribe(sync);
   }, [open]);
   useEffect(() => recorder.subscribe(setRec), []);
   // Clip templates live in the workspace layout, so saving or deleting one has
   // to redraw the strip; nothing else about the store is read here.
-  useEffect(() => store.subscribe(() => bump((v) => v + 1)), []);
+  useEffect(() => {
+    let prev = store.getSnapshot().layout.clipTemplates;
+    return store.subscribe(() => {
+      const next = store.getSnapshot().layout.clipTemplates;
+      if (next !== prev) {
+        prev = next;
+        bump((v) => v + 1);
+      }
+    });
+  }, []);
 
   // An edit to a built-in demo becomes a copy; say so once, because the track
   // list switching under the user's finger is otherwise a mystery.
@@ -460,7 +491,8 @@ export function PlayerPanel({
     // there is nothing left to play, not because the user ended it. Keep the
     // comparison alive so A/B can still switch takes (audition restarts
     // playback from the same point); only a real stop or pause ends it.
-    if (player.duration > 0 && player.time >= player.duration - 0.05) return;
+    const nowTime = midiPlayer.getState().time;
+    if (player.duration > 0 && nowTime >= player.duration - 0.05) return;
     // The transport stopped mid-comparison. A take switch reloads the player
     // (load() stops, then play() resumes), so a stop that lasts only a moment
     // is the switch, not the user ending the comparison. Wait a beat before
@@ -469,7 +501,7 @@ export function PlayerPanel({
       if (abApi.current.ab) abApi.current.stopAb();
     }, 500);
     return () => window.clearTimeout(id);
-  }, [ab, player.playing, player.time, player.duration]);
+  }, [ab, player.playing, player.duration]);
 
   /** Width of the resize handle in bar-percent units, from the pixel width. */
   const edgePercent = (width: number): number => Math.min(12, (EDGE_PX / Math.max(1, width)) * 100);
@@ -589,6 +621,7 @@ export function PlayerPanel({
     <>
       <div className={`player-mask${open ? ' show' : ''}`} onClick={onClose} aria-hidden="true" />
       <aside
+        ref={panelRef}
         className={`player${open ? ' open' : ''}`}
         role="dialog"
         aria-modal="true"
@@ -1276,7 +1309,7 @@ export function PlayerPanel({
                   })}
                   <span
                     className="layer-playhead"
-                    style={{ left: `${playheadPercent(player.time, player.duration)}%` }}
+                    style={{ left: 'var(--playhead, 0%)' }}
                   />
                 </div>
                 <span className="layer-name">{layer.name}</span>
@@ -1506,6 +1539,22 @@ export function Transport({
   onRecord: () => void;
   compact?: boolean;
 }) {
+  const seekRef = useRef<HTMLInputElement | null>(null);
+  const timeRef = useRef<HTMLSpanElement | null>(null);
+  const recRef = useRef(rec);
+  useEffect(() => {
+    recRef.current = rec;
+  }, [rec]);
+  useEffect(() => {
+    const paint = (p: PlayerState) => {
+      if (seekRef.current) seekRef.current.value = String(Math.min(p.time, p.duration));
+      if (timeRef.current && !recRef.current.recording) {
+        timeRef.current.textContent = `${fmtTime(p.time)} / ${fmtTime(p.duration)} · ${barLabelOf(midiPlayer.getTempoMap(), p.time)}`;
+      }
+    };
+    paint(midiPlayer.getState());
+    return midiPlayer.subscribe(paint);
+  }, []);
   /**
    * The tempo map lives with the song, so the transport reads it from the
    * library and writes it back through the same path a preset edit takes: saved
@@ -1680,7 +1729,7 @@ export function Transport({
           <button
             type="button"
             className={`player-btn ab${player.loopStart != null ? ' on' : ''}`}
-            onClick={() => { haptic(); midiPlayer.setLoopRegion(player.time, player.loopEnd); }}
+            onClick={() => { haptic(); midiPlayer.setLoopRegion(midiPlayer.getState().time, player.loopEnd); }}
             aria-label={t('player.setA')}
             title={t('player.setA')}
           >
@@ -1689,7 +1738,7 @@ export function Transport({
           <button
             type="button"
             className={`player-btn ab${player.loopEnd != null ? ' on' : ''}`}
-            onClick={() => { haptic(); midiPlayer.setLoopRegion(player.loopStart, player.time); }}
+            onClick={() => { haptic(); midiPlayer.setLoopRegion(player.loopStart, midiPlayer.getState().time); }}
             aria-label={t('player.setB')}
             title={t('player.setB')}
           >
@@ -1707,12 +1756,13 @@ export function Transport({
         </>
       ) : null}
       <input
+        ref={seekRef}
         className="player-seek"
         type="range"
         min={0}
         max={Math.max(0.1, player.duration)}
         step={0.01}
-        value={Math.min(player.time, player.duration)}
+        defaultValue={Math.min(player.time, player.duration)}
         style={
           {
             ['--lo' as string]: `${((player.loopStart ?? 0) / Math.max(0.1, player.duration)) * 100}%`,
@@ -1722,7 +1772,7 @@ export function Transport({
         onChange={(event) => midiPlayer.seek(Number(event.target.value))}
         aria-label={t('player.seek')}
       />
-      <span className="player-time" data-act="bar-beat">
+      <span ref={timeRef} className="player-time" data-act="bar-beat">
         {rec.recording
           ? `${rec.elapsed.toFixed(1)}s`
           : `${fmtTime(player.time)} / ${fmtTime(player.duration)} · ${barLabelOf(midiPlayer.getTempoMap(), player.time)}`}
