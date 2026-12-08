@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { store } from '@/state/store';
-import { useFlowHidden, useFlowPos, useKeyboardVisible, useSynth } from '@/hooks/useSynth';
+import { useActiveParams, useFlowHidden, useFlowPos, useKeyboardVisible } from '@/hooks/useSynth';
 import { useViewport } from '@/hooks/useViewport';
 import { haptic, HAPTIC } from '@/hooks/useInputMode';
 import { t } from '@/i18n';
@@ -556,7 +556,7 @@ function SignalFlowTransport({
 
 /** Signal-flow canvas: draggable nodes, live mini-visuals and a performance bar. */
 export function SignalFlow() {
-  useSynth(); // re-render readouts when parameters change
+  useActiveParams(); // re-render readouts only when active-instance parameters change
   const positions = useFlowPos();
   const hidden = useFlowHidden();
   const [selected, setSelected] = useState<FlowNodeDef | null>(null);
@@ -1034,7 +1034,8 @@ export function SignalFlow() {
                     max={1}
                     step={0.01}
                     value={store.getParam(Param.MASTER_VOLUME)}
-                    onChange={(event) => store.setParam(Param.MASTER_VOLUME, Number(event.target.value))}
+                    onChange={(event) => store.setParam(Param.MASTER_VOLUME, Number(event.target.value), { live: true })}
+                    onPointerUp={() => store.flushPersist()}
                   />
                   <em>{Math.round(store.getParam(Param.MASTER_VOLUME) * 100)}%</em>
                 </label>

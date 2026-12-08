@@ -214,6 +214,11 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
 
   const snapRef = useRef(snap);
   const zoomRef = useRef(zoom);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
+  const posRef = useRef<HTMLSpanElement | null>(null);
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const bpmRef = useRef(doc.bpm);
+  const beatsTotalRef = useRef(Math.max(4, doc.beats));
   const velocityRef = useRef(velocity);
   const selectionRef = useRef<string[]>([]);
   const anchorRef = useRef<string | null>(null);
@@ -260,10 +265,40 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
   }, [multi]);
 
   useEffect(() => {
+    bpmRef.current = doc.bpm;
+    beatsTotalRef.current = Math.max(4, doc.beats);
+    const beats = midiPlayer.getState().time / secondsPerBeat(doc.bpm);
+    const el = playheadRef.current;
+    if (el) el.style.transform = `translate3d(${beats * zoom}px, 0, 0)`;
+    if (posRef.current) posRef.current.textContent = `${beats.toFixed(2)} / ${beatsTotalRef.current} ${t('roll.beats')}`;
+    if (rulerRef.current) rulerRef.current.setAttribute('aria-valuenow', beats.toFixed(2));
+  }, [doc.bpm, doc.beats, zoom, open]);
+
+  useEffect(() => {
     if (!open) return;
+    let prev = midiPlayer.getState();
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPlayer(midiPlayer.getState());
-    return midiPlayer.subscribe(setPlayer);
+    setPlayer(prev);
+    const syncHead = (next: PlayerState) => {
+      const beats = next.time / secondsPerBeat(bpmRef.current);
+      const x = beats * zoomRef.current;
+      const head = playheadRef.current;
+      if (head) head.style.transform = `translate3d(${x}px, 0, 0)`;
+      if (posRef.current) posRef.current.textContent = `${beats.toFixed(2)} / ${beatsTotalRef.current} ${t('roll.beats')}`;
+      if (rulerRef.current) rulerRef.current.setAttribute('aria-valuenow', beats.toFixed(2));
+      if (next.playing) {
+        const el = scrollRef.current;
+        if (el && (x < el.scrollLeft + 48 || x > el.scrollLeft + el.clientWidth - 96)) {
+          el.scrollLeft = Math.max(0, x - el.clientWidth / 3);
+        }
+      }
+      if (next.playing !== prev.playing || next.loop !== prev.loop) {
+        prev = next;
+        setPlayer(next);
+      }
+    };
+    syncHead(prev);
+    return midiPlayer.subscribe(syncHead);
   }, [open]);
   useEffect(() => {
     if (!open) return;
@@ -275,7 +310,6 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
   const [low, high] = useMemo(() => pitchRange(doc), [doc]);
   const gridH = (high - low + 1) * ROW_H;
   const gridW = Math.max(4, doc.beats) * zoom;
-  const playBeats = player.time / secondsPerBeat(doc.bpm);
   const selectedNote = doc.notes.find((n) => n.id === selection.at(-1)) ?? null;
 
   /**
@@ -287,6 +321,21 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
    * render.
    */
   const liveSelection = useMemo(() => pruneSelection(doc.notes, selection), [doc.notes, selection]);
+  const selectedSet = useMemo(() => new Set(liveSelection), [liveSelection]);
+  const gridRows = useMemo(
+    () =>
+      Array.from({ length: high - low + 1 }, (_, i) => {
+        const note = high - i;
+        return (
+          <div
+            key={note}
+            className={`roll-row${isBlackKey(note) ? ' black' : ''}`}
+            style={{ top: i * ROW_H, height: ROW_H }}
+          />
+        );
+      }),
+    [high, low],
+  );
   useEffect(() => {
     if (liveSelection.length === selection.length && liveSelection.every((id, i) => id === selection[i])) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -462,7 +511,8 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
   const pasteClipboard = useCallback(() => {
     const clip = clipboard.current;
     if (!clip) return false;
-    const at = snapBeat(playBeats || PASTE_FALLBACK_BEATS, snap);
+    const curBeats = midiPlayer.getState().time / secondsPerBeat(rollSession.getDoc().bpm);
+    const at = snapBeat(curBeats || PASTE_FALLBACK_BEATS, snap);
     const before = rollSession.getDoc();
     const hidden = pasteCollides(before, clip, at);
     const result = pasteSelection(before, clip, at, () => addNote(before, 0, 0, snap).id);
@@ -472,7 +522,7 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
     haptic();
     if (hidden) toast(t('roll.pasteHidden'));
     return true;
-  }, [commit, applySelection, playBeats, snap]);
+  }, [commit, applySelection, snap]);
 
   /** Select every note of the document (Ctrl/Cmd+A, or the phone button). */
   const selectAllNotes = useCallback(() => {
@@ -857,17 +907,6 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
     snap,
   ]);
 
-  // Keep the playhead in view while the preview runs.
-  useEffect(() => {
-    if (!player.playing) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const x = playBeats * zoom;
-    if (x < el.scrollLeft + 48 || x > el.scrollLeft + el.clientWidth - 96) {
-      el.scrollLeft = Math.max(0, x - el.clientWidth / 3);
-    }
-  }, [player.playing, player.time, playBeats, zoom]);
-
   // Step input: notes played on the keyboard strip, the computer keyboard or
   // external MIDI land at the playhead while the transport is stopped, and the
   // note's length follows how long the key was actually held.
@@ -976,8 +1015,8 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
             >
               <TransportIcon name="loop" />
             </button>
-            <span className="roll-pos">
-              {playBeats.toFixed(2)} / {Math.max(4, doc.beats)} {t('roll.beats')}
+            <span className="roll-pos" ref={posRef}>
+              0.00 / {Math.max(4, doc.beats)} {t('roll.beats')}
             </span>
           </div>
 
@@ -1430,11 +1469,12 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
                 const beats = beatAt(event.clientX);
                 midiPlayer.seek(beats * secondsPerBeat(rollSession.getDoc().bpm));
               }}
+              ref={rulerRef}
               role="slider"
               aria-label={t('roll.seek')}
               aria-valuemin={0}
               aria-valuemax={Math.max(4, doc.beats)}
-              aria-valuenow={Number(playBeats.toFixed(2))}
+              aria-valuenow={0}
               tabIndex={0}
             >
               {Array.from({ length: Math.ceil(Math.max(4, doc.beats) / 4) }, (_, bar) => (
@@ -1462,23 +1502,14 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
                 setMarquee(null);
               }}
             >
-              {Array.from({ length: high - low + 1 }, (_, i) => {
-                const note = high - i;
-                return (
-                  <div
-                    key={note}
-                    className={`roll-row${isBlackKey(note) ? ' black' : ''}`}
-                    style={{ top: i * ROW_H, height: ROW_H }}
-                  />
-                );
-              })}
+              {gridRows}
 
               {doc.notes.map((note) => {
                 const width = Math.max(12, note.length * zoom - 2);
                 return (
                   <div
                     key={note.id}
-                    className={`roll-note${isSelected(liveSelection, note.id) ? ' sel' : ''}`}
+                    className={`roll-note${selectedSet.has(note.id) ? ' sel' : ''}`}
                     data-note={note.id}
                     style={{
                       left: note.start * zoom,
@@ -1546,7 +1577,7 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
 
               {doc.notes.length === 0 ? <div className="roll-empty">{t('roll.empty')}</div> : null}
 
-              <div className="roll-playhead" style={{ left: playBeats * zoom }} />
+              <div className="roll-playhead" ref={playheadRef} style={{ left: 0 }} />
             </div>
           </div>
         </div>
