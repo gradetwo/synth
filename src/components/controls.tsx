@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { store } from '@/state/store';
 import { useParam } from '@/hooks/useSynth';
 import { haptic } from '@/hooks/useInputMode';
@@ -29,7 +29,10 @@ interface KnobProps {
   title?: string;
 }
 
-export function Knob({ spec, big }: KnobProps) {
+const ARC_BG_42 = arcPath(225, 495, 42);
+const ARC_BG_43 = arcPath(225, 495, 43);
+
+export const Knob = memo(function Knob({ spec, big }: KnobProps) {
   const value = useParam(spec.id);
   const norm = (v: number): number => {
     const c = clamp(v, spec.min, spec.max);
@@ -47,9 +50,10 @@ export function Knob({ spec, big }: KnobProps) {
   const t = norm(value);
   const drag = useRef<{ y: number; t: number } | null>(null);
   const hold = useRef<number | null>(null);
+  const tipPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const tipRef = useRef<HTMLDivElement | null>(null);
   const [fine, setFine] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
 
   const clearHold = () => {
     if (hold.current !== null) {
@@ -60,10 +64,8 @@ export function Knob({ spec, big }: KnobProps) {
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
     drag.current = { y: e.clientY, t };
+    tipPos.current = { x: e.clientX, y: e.clientY };
     setDragging(true);
-    setTip({ x: e.clientX, y: e.clientY });
-    // Touch has no Shift key: holding the finger still for a moment drops into
-    // a fine mode, mirroring Shift+drag on the desktop.
     if (e.pointerType === 'touch') {
       clearHold();
       hold.current = window.setTimeout(() => {
@@ -80,8 +82,6 @@ export function Knob({ spec, big }: KnobProps) {
   };
   const onPointerMove = (e: React.PointerEvent) => {
     if (!drag.current) return;
-    // Fingers are far less precise than a mouse: slow the travel right down.
-    // Shift (desktop) or long-press (touch) makes the travel even finer.
     const scale =
       e.pointerType === 'touch'
         ? fine
@@ -91,20 +91,26 @@ export function Knob({ spec, big }: KnobProps) {
           ? 900
           : 190;
     const next = clamp(drag.current.t + (drag.current.y - e.clientY) / scale, 0, 1);
-    store.setParam(spec.id, real(next));
-    setTip({ x: e.clientX, y: e.clientY });
+    tipPos.current = { x: e.clientX, y: e.clientY };
+    if (tipRef.current) {
+      tipRef.current.style.left = `${e.clientX}px`;
+      tipRef.current.style.top = `${e.clientY}px`;
+    }
+    store.setParam(spec.id, real(next), { live: true });
   };
   const endDrag = () => {
     clearHold();
-    drag.current = null;
+    if (drag.current) {
+      drag.current = null;
+      store.flushPersist();
+    }
     setDragging(false);
     setFine(false);
-    setTip(null);
   };
   const onWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const next = clamp(t - e.deltaY * 0.0008, 0, 1);
-    store.setParam(spec.id, real(next));
+    store.setParam(spec.id, real(next), { live: true });
   };
   const reset = () => {
     haptic(12);
@@ -112,9 +118,6 @@ export function Knob({ spec, big }: KnobProps) {
   };
 
   const rot = -135 + t * 270;
-  // Arc/needle live in one SVG so they can never drift apart from the dial.
-  // The halo is a wider translucent stroke rather than `filter: drop-shadow()`,
-  // which Safari renders inconsistently (WebKit #261442).
   const radius = big ? 43 : 42;
   const valPath = arcPath(225, 225 + t * 270, radius);
   return (
@@ -153,7 +156,7 @@ export function Knob({ spec, big }: KnobProps) {
           preserveAspectRatio="xMidYMid meet"
           aria-hidden="true"
         >
-          <path className="arc-bg" d={arcPath(225, 495, radius)} />
+          <path className="arc-bg" d={big ? ARC_BG_43 : ARC_BG_42} />
           {valPath ? <path className="arc-halo" d={valPath} /> : null}
           {valPath ? <path className="arc-val" d={valPath} /> : null}
           <g transform={`rotate(${rot} 50 50)`}>
@@ -164,15 +167,24 @@ export function Knob({ spec, big }: KnobProps) {
       </div>
       <div className="knob-label">{spec.label}</div>
       <div className="knob-value">{spec.format(value)}</div>
-      {tip ? (
-        <div className="knob-tip" style={{ left: tip.x, top: tip.y }}>
+      {dragging ? (
+        <div
+          ref={(el) => {
+            tipRef.current = el;
+            if (el) {
+              el.style.left = `${tipPos.current.x}px`;
+              el.style.top = `${tipPos.current.y}px`;
+            }
+          }}
+          className="knob-tip"
+        >
           {spec.label} {spec.format(value)}
           {fine ? <b className="knob-tip-fine"> {tr('knob.fine')}</b> : null}
         </div>
       ) : null}
     </div>
   );
-}
+});
 
 // ---------------------------------------------------------------- LED switch
 

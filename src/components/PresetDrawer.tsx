@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { store } from '@/state/store';
-import { useSynth } from '@/hooks/useSynth';
+import { usePresetId, useUserPresets } from '@/hooks/useSynth';
 // The catalogue's *shape* only: `state/presets.ts` is fetched on open (P9.26),
 // and importing the table here would pull it in with this idle-warmed chunk.
 import { PRESET_CATEGORIES, type PresetCategory } from '@/state/preset-model';
@@ -26,7 +26,8 @@ const SW_COLOR: Record<string, string> = {
 type LibraryState = 'loading' | 'ready' | 'failed';
 
 export function PresetDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { userPresets, currentPresetId } = useSynth();
+  const userPresets = useUserPresets();
+  const currentPresetId = usePresetId();
   const [category, setCategory] = useState<PresetCategory>('ALL');
   const [query, setQuery] = useState('');
   const [library, setLibrary] = useState<LibraryState>(

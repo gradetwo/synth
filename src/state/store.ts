@@ -301,6 +301,11 @@ export class SynthStore {
   private activeSlot: 'a' | 'b' = 'a';
   private templateSeq = 0;
   private listeners = new Set<() => void>();
+  private paramListeners = new Map<number, Set<() => void>>();
+  private persistTimer: number | undefined;
+  private lastState: SynthState | null = null;
+  private lastLayout: LayoutState | null = null;
+  private lastPresetKey = '';
   private version = 0;
   private snapshot: Snapshot;
 
@@ -384,23 +389,35 @@ export class SynthStore {
    * displayed preset identity once the factory table can contradict it. The next
    * real commit persists whatever it settled on.
    */
+  private notify(changedParams?: Iterable<number>) {
+    for (const fn of this.listeners) fn();
+    if (changedParams) {
+      for (const id of changedParams) {
+        const set = this.paramListeners.get(id);
+        if (set) for (const fn of set) fn();
+      }
+    } else {
+      for (const set of this.paramListeners.values()) {
+        for (const fn of set) fn();
+      }
+    }
+  }
+
   private publish() {
     this.version += 1;
     this.snapshot = this.buildSnapshot();
-    for (const fn of this.listeners) fn();
+    this.notify();
   }
 
-  private commit(): boolean {
-    this.version += 1;
-    this.snapshot = this.buildSnapshot();
-    for (const fn of this.listeners) fn();
-    // Dirty-checked persistence: during a drag only the patch document ever
-    // changes, so the layout write collapses to a map lookup and repeated
-    // values skip storage entirely. The return contract is unchanged — true
-    // means "storage holds these bytes", which is exactly what a cache hit
-    // certifies.
-    return (
-      saveJsonIfChanged(
+  private persistNow(): boolean {
+    if (this.persistTimer !== undefined) {
+      window.clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+    const presetKey = `${this.currentPresetId} ${this.currentPresetName} ${this.currentPresetTag}`;
+    let ok = true;
+    if (this.state !== this.lastState || presetKey !== this.lastPresetKey) {
+      ok = saveJsonIfChanged(
         STORAGE_KEY,
         wrap({
           ...this.state,
@@ -408,13 +425,64 @@ export class SynthStore {
           presetName: this.currentPresetName,
           presetTag: this.currentPresetTag,
         }),
-      ) && saveJsonIfChanged(LAYOUT_KEY, wrap(this.layout))
-    );
+      );
+      if (ok) {
+        this.lastState = this.state;
+        this.lastPresetKey = presetKey;
+      }
+    }
+    if (this.layout !== this.lastLayout) {
+      const lok = saveJsonIfChanged(LAYOUT_KEY, wrap(this.layout));
+      if (lok) this.lastLayout = this.layout;
+      ok = ok && lok;
+    }
+    return ok;
+  }
+
+  /** Flush any deferred live-drag persistence immediately (pointerup / pagehide). */
+  flushPersist() {
+    if (this.persistTimer !== undefined) this.persistNow();
+  }
+
+  private schedulePersist() {
+    if (typeof window === 'undefined') {
+      this.persistNow();
+      return;
+    }
+    if (this.persistTimer !== undefined) window.clearTimeout(this.persistTimer);
+    this.persistTimer = window.setTimeout(() => {
+      this.persistTimer = undefined;
+      this.persistNow();
+    }, 180);
+  }
+
+  private commit(changedParams?: Iterable<number>, live = false): boolean {
+    this.version += 1;
+    this.snapshot = this.buildSnapshot();
+    this.notify(changedParams);
+    if (live) {
+      this.schedulePersist();
+      return true;
+    }
+    return this.persistNow();
   }
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  };
+
+  subscribeParam = (id: ParamId, fn: () => void): (() => void) => {
+    let set = this.paramListeners.get(id);
+    if (!set) {
+      set = new Set();
+      this.paramListeners.set(id, set);
+    }
+    set.add(fn);
+    return () => {
+      set!.delete(fn);
+      if (set!.size === 0) this.paramListeners.delete(id);
+    };
   };
 
   getSnapshot = (): Snapshot => this.snapshot;
@@ -451,7 +519,7 @@ export class SynthStore {
     return this.activeInstance === 2 ? this.state.params2 : this.state.params;
   }
 
-  setParam(id: ParamId, value: number, opts: { immediate?: boolean } = {}) {
+  setParam(id: ParamId, value: number, opts: { immediate?: boolean; live?: boolean } = {}) {
     const key = this.activeInstance === 2 ? 'params2' : 'params';
     const set = this.state[key];
     if (set[id] === value) return;
@@ -459,7 +527,7 @@ export class SynthStore {
     if (this.activeInstance === 2) engine.setParamB(id, value);
     else engine.setParam(id, value, opts.immediate);
     this.scheduleHistory();
-    this.commit();
+    this.commit([id], opts.live);
   }
 
   /**
@@ -470,24 +538,22 @@ export class SynthStore {
    * user action — slow everywhere and seconds of frozen interface on a slow
    * WebKit, so a rebuild that touches many parameters lands as a single change.
    */
-  setParams(entries: [ParamId, number][], opts: { immediate?: boolean } = {}) {
+  setParams(entries: [ParamId, number][], opts: { immediate?: boolean; live?: boolean } = {}) {
     const key = this.activeInstance === 2 ? 'params2' : 'params';
     let next = this.state[key];
-    let changed = false;
+    const changedIds: number[] = [];
     for (const [id, value] of entries) {
       if (next[id] === value) continue;
-      if (!changed) {
-        next = { ...next };
-        changed = true;
-      }
+      if (changedIds.length === 0) next = { ...next };
       next[id] = value;
+      changedIds.push(id);
       if (this.activeInstance === 2) engine.setParamB(id, value);
       else engine.setParam(id, value, opts.immediate);
     }
-    if (!changed) return;
+    if (changedIds.length === 0) return;
     this.state = { ...this.state, [key]: next };
     this.scheduleHistory();
-    this.commit();
+    this.commit(changedIds, opts.live);
   }
 
   /** Switch which instance the panels edit. */
@@ -1540,4 +1606,10 @@ export class SynthStore {
 }
 
 export const store = new SynthStore();
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => store.flushPersist());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) store.flushPersist();
+  });
+}
 export type { Snapshot, PresetCategory };

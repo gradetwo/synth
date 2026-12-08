@@ -1,5 +1,5 @@
 import type { CcBinding } from '@/audio/ccmap';
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { store, type Snapshot } from '@/state/store';
 import type { ParamId } from '@/audio/params';
 import type { LayoutState, ModuleId, Theme } from '@/state/layout';
@@ -21,13 +21,11 @@ export function useSynth(): Snapshot {
   return useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot);
 }
 
-/** One DSP parameter. */
+/** One DSP parameter (subscribes only to changes for `id`). */
 export function useParam(id: ParamId): number {
-  return useSyncExternalStore(
-    subscribe,
-    () => store.getParam(id),
-    () => store.getParam(id),
-  );
+  const sub = useCallback((fn: () => void) => store.subscribeParam(id, fn), [id]);
+  const get = useCallback(() => store.getParam(id), [id]);
+  return useSyncExternalStore(sub, get, get);
 }
 
 /**
@@ -49,7 +47,7 @@ export function useActiveParams(): Record<number, number> {
 /** Persisted MIDI CC bindings (re-renders when they change). */
 export function useCcMap(): CcBinding[] {
   return useSyncExternalStore(
-    (fn) => store.subscribe(fn),
+    subscribe,
     () => store.getSnapshot().layout.ccMap,
   );
 }
@@ -57,7 +55,7 @@ export function useCcMap(): CcBinding[] {
 /** MPE input mode (persisted preference). */
 export function useMpe(): boolean {
   return useSyncExternalStore(
-    (fn) => store.subscribe(fn),
+    subscribe,
     () => store.getSnapshot().layout.mpe,
   );
 }
@@ -65,7 +63,7 @@ export function useMpe(): boolean {
 /** Send-to-external-MIDI preference. */
 export function useMidiOut(): boolean {
   return useSyncExternalStore(
-    (fn) => store.subscribe(fn),
+    subscribe,
     () => store.getSnapshot().layout.midiOut,
   );
 }

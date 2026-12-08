@@ -55,28 +55,25 @@ export function AdsrEditor({ title = 'AMP ENV', ids = AMP_IDS }: { title?: strin
   };
 
   /** Convert a pointer event to the SVG's 300×110 user space. */
-  const svgPoint = (e: React.PointerEvent): [number, number] => {
-    const svg = svgRef.current;
-    if (!svg) return [0, 0];
-    const rect = svg.getBoundingClientRect();
+  const rectRef = useRef<DOMRect | null>(null);
+  const svgPoint = (e: React.PointerEvent, cached?: DOMRect | null): [number, number] => {
+    const rect = cached ?? svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return [0, 0];
     return [((e.clientX - rect.left) / rect.width) * 300, ((e.clientY - rect.top) / rect.height) * 110];
   };
 
   const applyHandle = (handle: Handle, x: number, y: number) => {
-    if (handle === 'A') store.setParam(ids[0] as ParamId, toTime.a(clamp(x, 10, 82)));
-    if (handle === 'D') store.setParam(ids[1] as ParamId, toTime.d(clamp(x, ax + 10, ax + 90)));
-    if (handle === 'S') store.setParam(ids[2] as ParamId, clamp(toTime.s(clamp(y, 15, 86)), 0, 1));
-    if (handle === 'R') store.setParam(ids[3] as ParamId, toTime.r(clamp(x - GATE, 15, 95)));
+    const live = { live: true };
+    if (handle === 'A') store.setParam(ids[0] as ParamId, toTime.a(clamp(x, 10, 82)), live);
+    if (handle === 'D') store.setParam(ids[1] as ParamId, toTime.d(clamp(x, ax + 10, ax + 90)), live);
+    if (handle === 'S') store.setParam(ids[2] as ParamId, clamp(toTime.s(clamp(y, 15, 86)), 0, 1), live);
+    if (handle === 'R') store.setParam(ids[3] as ParamId, toTime.r(clamp(x - GATE, 15, 95)), live);
   };
 
-  /**
-   * Grab the nearest handle within the grab radius. Hit-testing the tiny circles
-   * directly is hopeless with a finger, so the whole plot acts as the target.
-   * Dragging is delta-based: the handle keeps its offset from the touch point.
-   */
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
-    const [x, y] = svgPoint(e);
+    rectRef.current = svgRef.current?.getBoundingClientRect() ?? null;
+    const [x, y] = svgPoint(e, rectRef.current);
     let best: Handle | null = null;
     let bestDist = Infinity;
     for (const h of ['A', 'D', 'S', 'R'] as Handle[]) {
@@ -99,12 +96,16 @@ export function AdsrEditor({ title = 'AMP ENV', ids = AMP_IDS }: { title?: strin
   const onPointerMove = (e: React.PointerEvent) => {
     const drag = dragRef.current;
     if (!drag) return;
-    const [x, y] = svgPoint(e);
+    const [x, y] = svgPoint(e, rectRef.current);
     applyHandle(drag.handle, drag.base[0] + (x - drag.originX), drag.base[1] + (y - drag.originY));
   };
 
   const endDrag = () => {
-    dragRef.current = null;
+    if (dragRef.current) {
+      dragRef.current = null;
+      store.flushPersist();
+    }
+    rectRef.current = null;
     setActive(null);
   };
 
