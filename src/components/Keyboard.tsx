@@ -255,22 +255,18 @@ export function Keyboard() {
 // -------------------------------------------------------------- pitch / mod
 
 export function Wheels() {
-  const pitchRef = useRef<HTMLDivElement | null>(null);
-  const modRef = useRef<HTMLDivElement | null>(null);
-  const [mod, setMod] = useState(0);
+  const pitchNotchRef = useRef<HTMLDivElement | null>(null);
+  const modNotchRef = useRef<HTMLDivElement | null>(null);
+  const modVal = useRef(0);
   const pitch = useRef(0);
   const drag = useRef<'pitch' | 'mod' | null>(null);
   const lastY = useRef(0);
 
   const applyPitch = (bend: number, atFrame?: number) => {
     pitch.current = Math.max(-1, Math.min(1, bend));
-    const notch = pitchRef.current?.querySelector('.wheel-notch') as HTMLElement | null;
-    if (notch) notch.style.top = `calc(50% - 2px + ${pitch.current * 14}px)`;
-    // Normalized wheel value (-1..1): the core applies PITCH_BEND_RANGE
-    // once at render, so do not scale here (scaling bent range^2).
-    // `atFrame` names the frame the bend applies at; omitted, it applies
-    // when its message arrives. A drag names the pointer frame; the
-    // spring-back names none, so it applies immediately.
+    if (pitchNotchRef.current) {
+      pitchNotchRef.current.style.top = `calc(50% - 2px + ${pitch.current * 14}px)`;
+    }
     engine.pitchBend(pitch.current, atFrame);
   };
 
@@ -292,7 +288,6 @@ export function Wheels() {
       <div className="wheel-wrap">
         <div
           className="wheel"
-          ref={pitchRef}
           role="slider"
           aria-label={t('kbd.pitch')}
           aria-valuemin={-1}
@@ -319,19 +314,18 @@ export function Wheels() {
           onPointerUp={endPitch}
           onPointerCancel={endPitch}
         >
-          <div className="wheel-notch" />
+          <div className="wheel-notch" ref={pitchNotchRef} />
         </div>
         <span>PITCH</span>
       </div>
       <div className="wheel-wrap">
         <div
           className="wheel"
-          ref={modRef}
           role="slider"
           aria-label={t('kbd.mod')}
           aria-valuemin={0}
           aria-valuemax={1}
-          aria-valuenow={mod}
+          aria-valuenow={0}
           onPointerDown={(e) => {
             e.preventDefault();
             drag.current = 'mod';
@@ -344,17 +338,19 @@ export function Wheels() {
           }}
           onPointerMove={(e) => {
             if (drag.current !== 'mod') return;
-            const next = Math.max(0, Math.min(1, mod - (e.clientY - lastY.current) * 0.01));
+            const next = Math.max(0, Math.min(1, modVal.current - (e.clientY - lastY.current) * 0.01));
             lastY.current = e.clientY;
-            setMod(next);
-            const notch = modRef.current?.querySelector('.wheel-notch') as HTMLElement | null;
-            if (notch) notch.style.top = `calc(50% - 2px - ${(next - 0.5) * 26}px)`;
+            modVal.current = next;
+            (e.currentTarget as HTMLElement).setAttribute('aria-valuenow', next.toFixed(2));
+            if (modNotchRef.current) {
+              modNotchRef.current.style.top = `calc(50% - 2px - ${(next - 0.5) * 26}px)`;
+            }
             engine.modWheel(next);
           }}
           onPointerUp={() => (drag.current = null)}
           onPointerCancel={() => (drag.current = null)}
         >
-          <div className="wheel-notch" />
+          <div className="wheel-notch" ref={modNotchRef} />
         </div>
         <span>MOD</span>
       </div>
