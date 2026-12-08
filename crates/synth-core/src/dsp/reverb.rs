@@ -62,18 +62,27 @@ impl Comb {
         self.store = 0.0;
     }
 
-    #[inline]
-    fn process(&mut self, input: f32) -> f32 {
-        let out = self.buf[self.index];
-
-        // One-pole damping inside the feedback path.
-        self.store = out * (1.0 - self.damp) + self.store * self.damp;
-        self.buf[self.index] = input + self.store * self.feedback;
-        self.index += 1;
-        if self.index >= self.len {
-            self.index = 0;
+    #[inline(never)]
+    fn process_add_block(&mut self, input: &[f32], acc: &mut [f32]) {
+        let len = self.len;
+        let mut idx = self.index;
+        let mut store = self.store;
+        let damp = self.damp;
+        let om_damp = 1.0 - damp;
+        let fb = self.feedback;
+        let buf = &mut self.buf[..len];
+        for (inp, dst) in input.iter().zip(acc.iter_mut()) {
+            let out = buf[idx];
+            store = out * om_damp + store * damp;
+            buf[idx] = *inp + store * fb;
+            idx += 1;
+            if idx >= len {
+                idx = 0;
+            }
+            *dst += out;
         }
-        out
+        self.index = idx;
+        self.store = store;
     }
 }
 
@@ -98,17 +107,23 @@ impl Allpass {
         self.index = 0;
     }
 
-    #[inline]
-    fn process(&mut self, input: f32) -> f32 {
+    #[inline(never)]
+    fn process_block(&mut self, io: &mut [f32]) {
         const FEEDBACK: f32 = 0.5;
-        let buffered = self.buf[self.index];
-        let out = -input + buffered;
-        self.buf[self.index] = input + buffered * FEEDBACK;
-        self.index += 1;
-        if self.index >= self.len {
-            self.index = 0;
+        let len = self.len;
+        let mut idx = self.index;
+        let buf = &mut self.buf[..len];
+        for s in io.iter_mut() {
+            let inp = *s;
+            let buffered = buf[idx];
+            *s = buffered - inp;
+            buf[idx] = inp + buffered * FEEDBACK;
+            idx += 1;
+            if idx >= len {
+                idx = 0;
+            }
         }
-        out
+        self.index = idx;
     }
 }
 
@@ -242,7 +257,8 @@ impl Reverb {
         self.params.mix > 1e-4
     }
 
-    /// In-place wet/dry mix over a stereo block.
+    /// In-place wet/dry mix over a stereo block (chunked to keep comb/allpass
+    /// state in registers and stream each delay line sequentially in L1).
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let mix = self.params.mix.clamp(0.0, 1.0);
         if mix <= 1e-4 {
@@ -250,46 +266,60 @@ impl Reverb {
         }
         let dry = 1.0 - mix;
         let width = self.params.width.clamp(0.0, 1.0);
-        for i in 0..left.len() {
-            let l = left[i];
-            let r = right[i];
+        let n = left.len().min(right.len());
+        let mut mono = [0.0f32; 128];
+        let mut wet_l = [0.0f32; 128];
+        let mut wet_r = [0.0f32; 128];
 
-            // Pre-delay (a plain ring buffer, same length on both channels).
-            let dl = self.pre[0][self.pre_index];
-            let dr = self.pre[1][self.pre_index];
-            self.pre[0][self.pre_index] = l;
-            self.pre[1][self.pre_index] = r;
-            self.pre_index += 1;
-            if self.pre_index >= self.pre_len {
-                self.pre_index = 0;
+        let mut offset = 0;
+        while offset < n {
+            let chunk = (n - offset).min(128);
+            let pre_len = self.pre_len;
+            let mut p_idx = self.pre_index;
+            let [ref mut p0, ref mut p1] = self.pre;
+            let pre0 = &mut p0[..pre_len];
+            let pre1 = &mut p1[..pre_len];
+            for i in 0..chunk {
+                let l = left[offset + i];
+                let r = right[offset + i];
+                let dl = pre0[p_idx];
+                let dr = pre1[p_idx];
+                pre0[p_idx] = l;
+                pre1[p_idx] = r;
+                p_idx += 1;
+                if p_idx >= pre_len {
+                    p_idx = 0;
+                }
+                mono[i] = (dl + dr) * (0.5 * 0.015);
             }
+            self.pre_index = p_idx;
 
-            // Freeverb sums both channels into each tank (mono-ish input), which
-            // is what gives the algorithm its stable, dense tail.
-            let input = (dl + dr) * 0.5 * 0.015;
-            let mut wet_l = 0.0;
-            let mut wet_r = 0.0;
+            wet_l[..chunk].fill(0.0);
+            wet_r[..chunk].fill(0.0);
             for comb in self.combs[0].iter_mut() {
-                wet_l += comb.process(input);
+                comb.process_add_block(&mono[..chunk], &mut wet_l[..chunk]);
             }
             for comb in self.combs[1].iter_mut() {
-                wet_r += comb.process(input);
+                comb.process_add_block(&mono[..chunk], &mut wet_r[..chunk]);
             }
             for ap in self.allpass[0].iter_mut() {
-                wet_l = ap.process(wet_l);
+                ap.process_block(&mut wet_l[..chunk]);
             }
             for ap in self.allpass[1].iter_mut() {
-                wet_r = ap.process(wet_r);
+                ap.process_block(&mut wet_r[..chunk]);
             }
 
-            // Width: 0 collapses to mono, 1 keeps the tanks fully separate.
-            let mid = (wet_l + wet_r) * 0.5 * WET_GAIN;
-            let side = (wet_l - wet_r) * 0.5 * width * WET_GAIN;
-            let out_l = mid + side;
-            let out_r = mid - side;
-
-            left[i] = l * dry + out_l * mix;
-            right[i] = r * dry + out_r * mix;
+            let half_wet = 0.5 * WET_GAIN;
+            let side_wet = 0.5 * width * WET_GAIN;
+            for i in 0..chunk {
+                let wl = wet_l[i];
+                let wr = wet_r[i];
+                let mid = (wl + wr) * half_wet;
+                let side = (wl - wr) * side_wet;
+                left[offset + i] = left[offset + i] * dry + (mid + side) * mix;
+                right[offset + i] = right[offset + i] * dry + (mid - side) * mix;
+            }
+            offset += chunk;
         }
     }
 }

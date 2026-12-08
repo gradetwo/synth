@@ -33,6 +33,12 @@ use crate::voice::{NoteOnResult, VoiceManager};
 
 // ---------------------------------------------------------------- C ABI glue
 
+#[cfg(test)]
+extern "C" {
+    fn gs_init(sample_rate: f32, max_polyphony: u32) -> u32;
+    fn gs_fx_slots() -> i32;
+}
+
 extern "C" {
     fn gs_daisy_init(sample_rate: f32, first_slot: i32, count: i32);
     fn gs_voice_reset(v: i32);
@@ -115,10 +121,6 @@ extern "C" {
         out: *mut f32,
         frames: u32,
     );
-    fn gs_voice_dc_block(v: i32, side: i32, input: *const f32, out: *mut f32, frames: u32);
-    #[link_name = "_ZN12_GLOBAL__N_1L13g_dbg_filterE"]
-    static mut g_dbg_filter: i32;
-    fn gs_init(sample_rate: f32, max_polyphony: u32) -> u32;
     fn gs_voice_formant_set(v: i32, side: i32, vowel: f32, res: f32);
     fn gs_voice_formant_block(
         v: i32,
@@ -129,7 +131,6 @@ extern "C" {
     );
     fn gs_fx_init(sample_rate: f32, inst: i32);
     /// How many effect slots the C bridge has state for.
-    fn gs_fx_slots() -> i32;
     fn gs_fx_chorus_set(inst: i32, slot: i32, depth: f32, freq: f32, delay_ms: f32, feedback: f32);
     fn gs_fx_chorus_block(inst: i32, slot: i32, in_l: *const f32, in_r: *const f32, out_l: *mut f32, out_r: *mut f32, frames: u32);
     fn gs_fx_flanger_set(inst: i32, slot: i32, depth: f32, freq: f32, delay_ms: f32, feedback: f32);
@@ -334,6 +335,37 @@ impl InstanceRouting {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DcBlock {
+    xm1: f32,
+    ym1: f32,
+    gain: f32,
+}
+
+impl DcBlock {
+    const fn new() -> Self {
+        Self { xm1: 0.0, ym1: 0.0, gain: 0.999_791_7 }
+    }
+    fn init(&mut self, sr: f32) {
+        self.xm1 = 0.0;
+        self.ym1 = 0.0;
+        self.gain = (1.0 - (10.0 / sr.max(1000.0))).clamp(0.9, 0.9999);
+    }
+    #[inline(never)]
+    fn process_in_place(&mut self, buf: &mut [f32]) {
+        let (mut x1, mut y1, g) = (self.xm1, self.ym1, self.gain);
+        for s in buf.iter_mut() {
+            let x = *s;
+            let y = x - x1 + g * y1;
+            x1 = x;
+            y1 = y;
+            *s = y;
+        }
+        self.xm1 = x1;
+        self.ym1 = y1;
+    }
+}
+
 pub struct Engine {
     pub sample_rate: f32,
     pub params: Params,
@@ -489,6 +521,7 @@ pub struct Engine {
     wt_scratch: [f32; WT_BASE_LEN],
     /// One four-pole low-pass per voice per oscillator side.
     ladders: [[LadderFilter; 2]; MAX_VOICES],
+    dc: [[DcBlock; 2]; MAX_VOICES],
     tuning: [f32; crate::params::TUNING_NOTES],
     /// Per-note pitch bend in semitones (MPE): every note bends on its own, so
     /// this cannot be the single global `pitch_bend` wheel.
@@ -689,6 +722,7 @@ impl Engine {
             user_table: None,
             wt_scratch: [0.0; WT_BASE_LEN],
             ladders: [[LadderFilter::new(); 2]; MAX_VOICES],
+            dc: [[DcBlock::new(); 2]; MAX_VOICES],
                             tuning: [0.0; crate::params::TUNING_NOTES],
             bends: [0.0; crate::params::TUNING_NOTES],
             reverbs: Vec::new(),
@@ -1532,6 +1566,8 @@ impl Engine {
         if !legato {
             self.ladders[slot][0].reset();
             self.ladders[slot][1].reset();
+            self.dc[slot][0].init(self.sample_rate);
+            self.dc[slot][1].init(self.sample_rate);
             self.os_l[slot].reset();
             self.os_r[slot].reset();
             self.noise[slot][0].reset();
@@ -1952,7 +1988,7 @@ impl Engine {
         self.peak_r = if pr > self.peak_r { pr } else { self.peak_r * 0.82 };
 
         self.spectrum_counter = self.spectrum_counter.wrapping_add(1);
-        if self.spectrum_counter % 2 == 0 {
+        if self.spectrum_counter % 4 == 0 {
             if pl < METER_FLOOR && pr < METER_FLOOR {
                 self.spectrum.decay_silence();
             } else {
@@ -1982,6 +2018,8 @@ impl Engine {
             let fenv_params = self.params_for(instance).filter_env;
             self.ladders[slot][0].reset();
             self.ladders[slot][1].reset();
+            self.dc[slot][0].init(self.sample_rate);
+            self.dc[slot][1].init(self.sample_rate);
             self.os_l[slot].reset();
             self.os_r[slot].reset();
             self.noise[slot][0].reset();
@@ -2515,13 +2553,8 @@ impl Engine {
                     self.osc_a.as_mut_ptr(),
                     frames as u32,
                 );
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    0,
-                    self.osc_a.as_ptr(),
-                    self.voice_buf.as_mut_ptr(),
-                    frames as u32,
-                );
+                self.voice_buf[..frames].copy_from_slice(&self.osc_a[..frames]);
+                self.dc[slot][0].process_in_place(&mut self.voice_buf[..frames]);
                 if stereo {
                     gs_voice_formant_set(self.c_voice(slot), 1, vowel, resonance);
                     gs_voice_formant_block(
@@ -2531,13 +2564,8 @@ impl Engine {
                         self.osc_b.as_mut_ptr(),
                         frames as u32,
                     );
-                    gs_voice_dc_block(
-                        self.c_voice(slot),
-                        1,
-                        self.osc_b.as_ptr(),
-                        self.voice_buf_r.as_mut_ptr(),
-                        frames as u32,
-                    );
+                    self.voice_buf_r[..frames].copy_from_slice(&self.osc_b[..frames]);
+                    self.dc[slot][1].process_in_place(&mut self.voice_buf_r[..frames]);
                 }
             }
         } else if kind == crate::params::FilterType::Comb {
@@ -2549,15 +2577,8 @@ impl Engine {
             comb.set(sr, cutoff, resonance);
             comb.process(&self.voice_buf[..frames], &mut self.osc_a[..frames]);
             self.combs[slot] = comb;
-            unsafe {
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    0,
-                    self.osc_a.as_ptr(),
-                    self.voice_buf.as_mut_ptr(),
-                    frames as u32,
-                );
-            }
+                self.voice_buf[..frames].copy_from_slice(&self.osc_a[..frames]);
+                self.dc[slot][0].process_in_place(&mut self.voice_buf[..frames]);
         } else if kind == crate::params::FilterType::Lp {
             // 24 dB/oct low-pass. This is our own ladder rather than the
             // vendored one: measured with a pure sine, the wasm build of that
@@ -2566,37 +2587,15 @@ impl Engine {
             // oscillator side, so it still takes part in the stereo path.
             let mut side0 = self.ladders[slot][0];
             side0.set(sr_os, cutoff, resonance, params.filter.drive);
-            for sample in self.voice_buf[..nf].iter_mut() {
-                *sample = side0.process(*sample);
-            }
+            side0.process_block(&mut self.voice_buf[..nf]);
             self.ladders[slot][0] = side0;
-            unsafe {
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    0,
-                    self.voice_buf.as_ptr(),
-                    self.osc_a.as_mut_ptr(),
-                    nf as u32,
-                );
-            }
-            self.voice_buf[..nf].copy_from_slice(&self.osc_a[..nf]);
+            self.dc[slot][0].process_in_place(&mut self.voice_buf[..nf]);
             if stereo {
                 let mut side1 = self.ladders[slot][1];
                 side1.set(sr_os, cutoff, resonance, params.filter.drive);
-                for sample in self.voice_buf_r[..nf].iter_mut() {
-                    *sample = side1.process(*sample);
-                }
+                side1.process_block(&mut self.voice_buf_r[..nf]);
                 self.ladders[slot][1] = side1;
-                unsafe {
-                    gs_voice_dc_block(
-                        self.c_voice(slot),
-                        1,
-                        self.voice_buf_r.as_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        nf as u32,
-                    );
-                }
-                self.voice_buf_r[..nf].copy_from_slice(&self.osc_b[..nf]);
+                self.dc[slot][1].process_in_place(&mut self.voice_buf_r[..nf]);
             }
         } else {
         unsafe {
@@ -2617,13 +2616,8 @@ impl Engine {
                 self.osc_a.as_mut_ptr(),
                 nf as u32,
             );
-            gs_voice_dc_block(
-                self.c_voice(slot),
-                0,
-                self.osc_a.as_ptr(),
-                self.voice_buf.as_mut_ptr(),
-                nf as u32,
-            );
+            self.voice_buf[..nf].copy_from_slice(&self.osc_a[..nf]);
+            self.dc[slot][0].process_in_place(&mut self.voice_buf[..nf]);
 
             if stereo {
                 gs_voice_filter_set(
@@ -2643,13 +2637,8 @@ impl Engine {
                     self.osc_b.as_mut_ptr(),
                     nf as u32,
                 );
-                gs_voice_dc_block(
-                    self.c_voice(slot),
-                    1,
-                    self.osc_b.as_ptr(),
-                    self.voice_buf_r.as_mut_ptr(),
-                    nf as u32,
-                );
+                self.voice_buf_r[..nf].copy_from_slice(&self.osc_b[..nf]);
+                self.dc[slot][1].process_in_place(&mut self.voice_buf_r[..nf]);
             }
         }
         }
