@@ -222,6 +222,8 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
     key: string;
     dx: number;
     dy: number;
+    pos: [number, number];
+    rect: { left: number; top: number } | null;
   } | null>(null);
   const [armed, setArmed] = useState<{
     src: number;
@@ -257,8 +259,9 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
     toast(t('fxg.tplApplied', { name: templateLabel(entry) }));
   };
   const posOf = useCallback(
-    (key: string): [number, number] => savedPos[key] ?? defaultPos(key),
-    [savedPos],
+    (key: string): [number, number] =>
+      moving && moving.key === key ? moving.pos : (savedPos[key] ?? defaultPos(key)),
+    [savedPos, moving],
   );
   /** The board grows with the cards, so a dragged card is never out of reach. */
   const canvasSize = useMemo(() => {
@@ -465,22 +468,28 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     event.stopPropagation();
     const canvas = canvasOf(event);
-    const point = pointIn(canvas, event);
+    const r = canvas?.getBoundingClientRect();
+    const rect = r ? { left: r.left, top: r.top } : null;
+    const point = rect ? { x: event.clientX - rect.left, y: event.clientY - rect.top } : pointIn(canvas, event);
     const [left, top] = posOf(key);
-    setMoving({ key, dx: point.x - left, dy: point.y - top });
+    setMoving({ key, dx: point.x - left, dy: point.y - top, pos: [left, top], rect });
     setArmed(null);
-    // Capture on the board, so a fast drag that leaves the card (or the board)
-    // for a moment keeps arriving here instead of stopping dead.
     canvas?.setPointerCapture?.(event.pointerId);
+  };
+
+  const nextCardPos = (event: React.PointerEvent): [number, number] => {
+    const rect = moving!.rect;
+    const point = rect
+      ? { x: event.clientX - rect.left, y: event.clientY - rect.top }
+      : pointIn(canvasOf(event), event);
+    return [Math.round(point.x - moving!.dx), Math.round(point.y - moving!.dy)];
   };
 
   const moveCard = (event: React.PointerEvent) => {
     if (!moving) return;
-    const point = pointIn(canvasOf(event), event);
-    store.setFxGraphPosition(moving.key, [
-      Math.round(point.x - moving.dx),
-      Math.round(point.y - moving.dy),
-    ]);
+    const pos = nextCardPos(event);
+    if (pos[0] === moving.pos[0] && pos[1] === moving.pos[1]) return;
+    setMoving({ ...moving, pos });
   };
 
   /**
@@ -595,7 +604,7 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
         aria-label={`${t('fxg.node')} ${slot + 1} ${t('fxg.input')} ${which + 1} ${t('fxg.gain')}`}
         onChange={(event) => {
           ensureGraph();
-          store.setParam(graphInGainId(slot, which), Number(event.target.value) / 100);
+          store.setParam(graphInGainId(slot, which), Number(event.target.value) / 100, { live: true });
         }}
       />
       <span className="fxg-gain-val">{Math.round(input.gain * 100)}%</span>
@@ -656,7 +665,7 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
             disabled={!on}
             aria-label={`${t('fxg.node')} ${slot + 1} ${ovrSlotLabel(kind, column)}`}
             onChange={(event) =>
-              store.setParam(id, Math.max(min, Math.min(max, Number(event.target.value))))
+              store.setParam(id, Math.max(min, Math.min(max, Number(event.target.value))), { live: true })
             }
           />
           <span className={`fxg-gain-val${on ? '' : ' follow'}`}>
@@ -775,7 +784,8 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
               max={100}
               value={Math.round((params[mixParam] ?? 0) * 100)}
               aria-label={`${t('fxg.node')} ${slot + 1} ${t('fxg.mix')}`}
-              onChange={(event) => store.setParam(mixParam, Number(event.target.value) / 100)}
+              onChange={(event) => store.setParam(mixParam, Number(event.target.value) / 100, { live: true })}
+              onPointerUp={() => store.flushPersist()}
             />
           </div>
         ) : null}
@@ -1028,7 +1038,7 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
                 value={Math.round(edge.depth * 100)}
                 aria-label={`${t('fxg.modDepth')} ${edge.edge + 1}`}
                 onChange={(event) =>
-                  store.setParam(graphModDepthId(edge.edge), Number(event.target.value) / 100)
+                  store.setParam(graphModDepthId(edge.edge), Number(event.target.value) / 100, { live: true })
                 }
               />
               <span className="fxg-gain-val">{Math.round(edge.depth * 100)}%</span>
@@ -1205,7 +1215,7 @@ export function FxGraphEditor({ onClose }: { onClose: () => void }) {
               }}
               onPointerUp={(event) => {
                 if (moving) {
-                  moveCard(event);
+                  store.setFxGraphPosition(moving.key, nextCardPos(event));
                   haptic(HAPTIC.light);
                   setMoving(null);
                   return;
