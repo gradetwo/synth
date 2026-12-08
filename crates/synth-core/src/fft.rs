@@ -20,6 +20,9 @@ pub struct Spectrum {
     window: [f32; FFT_SIZE],
     bins: [f32; SPECTRUM_BINS],
     peaks: [f32; SPECTRUM_BINS],
+    band_k0: [u16; SPECTRUM_BINS],
+    band_k1: [u16; SPECTRUM_BINS],
+    cached_sr: f32,
     initialised: bool,
 }
 
@@ -33,6 +36,9 @@ impl Spectrum {
             window: [0.0; FFT_SIZE],
             bins: [0.0; SPECTRUM_BINS],
             peaks: [0.0; SPECTRUM_BINS],
+            band_k0: [1; SPECTRUM_BINS],
+            band_k1: [2; SPECTRUM_BINS],
+            cached_sr: 0.0,
             initialised: false,
         }
     }
@@ -126,33 +132,53 @@ impl Spectrum {
         }
     }
 
-    fn map_bins(&mut self, sample_rate: f32) {
+    pub fn decay_silence(&mut self) {
+        for band in 0..SPECTRUM_BINS {
+            let s = self.bins[band] * 0.82;
+            self.bins[band] = if s < 1e-4 { 0.0 } else { s };
+            self.peaks[band] = (self.peaks[band] - 0.012).max(self.bins[band]);
+        }
+    }
+
+    fn update_band_edges(&mut self, sample_rate: f32) {
         let bin_hz = sample_rate / FFT_SIZE as f32;
         let low = 30.0f32;
         let high = 18000.0f32.min(sample_rate * 0.5 - bin_hz);
         let log_low = low.ln();
         let log_high = high.ln();
-        let norm = 2.0 / FFT_SIZE as f32;
-
         for band in 0..SPECTRUM_BINS {
             let t0 = band as f32 / SPECTRUM_BINS as f32;
             let t1 = (band + 1) as f32 / SPECTRUM_BINS as f32;
             let f0 = (log_low + (log_high - log_low) * t0).exp();
             let f1 = (log_low + (log_high - log_low) * t1).exp();
-            let mut k0 = (f0 / bin_hz).floor() as usize;
-            let mut k1 = (f1 / bin_hz).ceil() as usize;
-            k0 = k0.clamp(1, HALF - 1);
-            k1 = k1.clamp(k0 + 1, HALF);
+            let k0 = ((f0 / bin_hz).floor() as usize).clamp(1, HALF - 1);
+            let k1 = ((f1 / bin_hz).ceil() as usize).clamp(k0 + 1, HALF);
+            self.band_k0[band] = k0 as u16;
+            self.band_k1[band] = k1 as u16;
+        }
+        self.cached_sr = sample_rate;
+    }
 
-            let mut mag = 0.0f32;
+    fn map_bins(&mut self, sample_rate: f32) {
+        if (self.cached_sr - sample_rate).abs() > 1.0 {
+            self.update_band_edges(sample_rate);
+        }
+        let norm = 2.0 / FFT_SIZE as f32;
+
+        for band in 0..SPECTRUM_BINS {
+            let k0 = self.band_k0[band] as usize;
+            let k1 = self.band_k1[band] as usize;
+
+            let mut mag_sq = 0.0f32;
             for k in k0..k1 {
                 let re = self.re[k];
                 let im = self.im[k];
-                let m = (re * re + im * im).sqrt();
-                if m > mag {
-                    mag = m;
+                let m2 = re * re + im * im;
+                if m2 > mag_sq {
+                    mag_sq = m2;
                 }
             }
+            let mag = mag_sq.sqrt();
             // Convert to a display curve: dBFS-ish, then compress.
             let db = 20.0 * (mag * norm + 1e-9).log10();
             let v = ((db + 78.0) / 78.0).clamp(0.0, 1.0);

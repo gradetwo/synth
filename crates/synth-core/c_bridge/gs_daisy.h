@@ -121,6 +121,10 @@ void gs_voice_osc_sync_block(int v, int sub, const float *mod, float depth, floa
 /// sample and noise on their old paths.
 ///
 /// Latency: `gs_osc_bandlimit_latency()` base-rate samples (23.5 at 48 kHz).
+void gs_voice_osc_bandlimit_unison_block(int v, int which, int unison, uint32_t wave,
+                                         float freq, float spread_cents, float pw,
+                                         const float *mod, float depth, float *out,
+                                         uint32_t frames);
 void gs_voice_osc_bandlimit_block(int v, int which, int sub, const float *mod, float depth,
                                   float *out, uint32_t frames);
 /// Fixed latency of `gs_voice_osc_bandlimit_block`, in base-rate samples.

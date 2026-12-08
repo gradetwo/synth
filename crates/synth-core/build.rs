@@ -106,9 +106,7 @@ fn main() {
     let cxx_sources = [
         c_bridge.join("gs_daisy.cpp"),
         daisysp_src.join("Synthesis/oscillator.cpp"),
-        daisysp_src.join("Filters/ladder.cpp"),
         daisysp_src.join("Filters/svf.cpp"),
-        daisysp_src.join("Utility/dcblock.cpp"),
         daisysp_src.join("Effects/chorus.cpp"),
         daisysp_src.join("Effects/flanger.cpp"),
         daisysp_src.join("Effects/phaser.cpp"),
