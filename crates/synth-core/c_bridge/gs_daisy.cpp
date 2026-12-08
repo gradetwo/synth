@@ -1113,20 +1113,21 @@ static void render_bl_sub(VoiceDsp &d, int side, int sub, int wave, double inc_d
                 const uint32_t p2 = p1 + inc;
                 const uint32_t p3 = p2 + inc;
                 ph = p3 + inc;
-                const float *t0 = tab + (p0 >> GS_WT_SAW_SHIFT);
-                const float *t1 = tab + (p1 >> GS_WT_SAW_SHIFT);
-                const float *t2 = tab + (p2 >> GS_WT_SAW_SHIFT);
-                const float *t3 = tab + (p3 >> GS_WT_SAW_SHIFT);
-                const v128_t y0 = wasm_f32x4_make(t0[0], t1[0], t2[0], t3[0]);
-                const v128_t y1 = wasm_f32x4_make(t0[1], t1[1], t2[1], t3[1]);
-                const v128_t y2 = wasm_f32x4_make(t0[2], t1[2], t2[2], t3[2]);
-                const v128_t y3 = wasm_f32x4_make(t0[3], t1[3], t2[3], t3[3]);
+                const v128_t r0 = wasm_v128_load(tab + (p0 >> GS_WT_SAW_SHIFT));
+                const v128_t r1 = wasm_v128_load(tab + (p1 >> GS_WT_SAW_SHIFT));
+                const v128_t r2 = wasm_v128_load(tab + (p2 >> GS_WT_SAW_SHIFT));
+                const v128_t r3 = wasm_v128_load(tab + (p3 >> GS_WT_SAW_SHIFT));
+                const v128_t a0 = wasm_i32x4_shuffle(r0, r1, 0, 4, 1, 5);
+                const v128_t a1 = wasm_i32x4_shuffle(r2, r3, 0, 4, 1, 5);
+                const v128_t a2 = wasm_i32x4_shuffle(r0, r1, 2, 6, 3, 7);
+                const v128_t a3 = wasm_i32x4_shuffle(r2, r3, 2, 6, 3, 7);
+                const v128_t y0 = wasm_i32x4_shuffle(a0, a1, 0, 1, 4, 5);
+                const v128_t y1 = wasm_i32x4_shuffle(a0, a1, 2, 3, 6, 7);
+                const v128_t y2 = wasm_i32x4_shuffle(a2, a3, 0, 1, 4, 5);
+                const v128_t y3 = wasm_i32x4_shuffle(a2, a3, 2, 3, 6, 7);
+                const v128_t v_ph = wasm_i32x4_make((int32_t)p0, (int32_t)p1, (int32_t)p2, (int32_t)p3);
                 const v128_t vf = wasm_f32x4_mul(
-                    wasm_f32x4_make(
-                        (float)(p0 & GS_WT_SAW_FRAC_MASK),
-                        (float)(p1 & GS_WT_SAW_FRAC_MASK),
-                        (float)(p2 & GS_WT_SAW_FRAC_MASK),
-                        (float)(p3 & GS_WT_SAW_FRAC_MASK)),
+                    wasm_f32x4_convert_i32x4(wasm_v128_and(v_ph, wasm_i32x4_splat(GS_WT_SAW_FRAC_MASK))),
                     v_fscale);
                 const v128_t c1 = wasm_f32x4_mul(v_half, wasm_f32x4_sub(y2, y0));
                 const v128_t c2 = wasm_f32x4_sub(

@@ -95,71 +95,72 @@ impl Delay {
         self.lines[0].len().saturating_sub(2) as f32 / self.sample_rate
     }
 
-    #[inline]
-    fn read(line: &[f32], index: usize, delay: f32) -> f32 {
-        let len = line.len();
-        let mut position = index as f32 - delay;
-        while position < 0.0 {
-            position += len as f32;
-        }
-        let first = position as usize % len;
-        let second = (first + 1) % len;
-        let fraction = position - position.floor();
-        line[first] * (1.0 - fraction) + line[second] * fraction
-    }
-
     /// Process a block in place. The wet signal is *added* to the dry signal at
     /// `mix`, matching the delay this replaces.
+    #[inline(never)]
     pub fn process(&mut self, params: DelayParams, left: &mut [f32], right: &mut [f32], frames: usize) {
         if !self.ready || frames == 0 {
             return;
         }
         let len = self.lines[0].len();
+        let len_f = len as f32;
         let max = (len - 2) as f32;
         let time = params.time_s.clamp(0.001, self.max_seconds());
         let target = (time * self.sample_rate).min(max);
-        if self.samples <= 0.0 {
-            // First use, or after a reset: start at the wanted time instead of
-            // sliding up to it from zero.
-            self.samples = target;
-        }
+        let mut samples = if self.samples <= 0.0 { target } else { self.samples };
         self.target = target;
         let feedback = params.feedback.clamp(0.0, 0.95);
         let mix = params.mix.clamp(0.0, 1.0);
         let damp = params.damp.clamp(0.0, 1.0);
         let damp_coeff = 1.0 - damp * (1.0 - DAMP_MIN);
+        let ping_pong = params.ping_pong;
+
+        let [line_l, line_r] = &mut self.lines;
+        let line_l = &mut line_l[..len];
+        let line_r = &mut line_r[..len];
+        let mut index = self.index;
+        let mut damp_l = self.damp_state[0];
+        let mut damp_r = self.damp_state[1];
 
         for i in 0..frames {
             let dry_l = left[i];
             let dry_r = right[i];
-            let delayed_l = Self::read(&self.lines[0], self.index, self.samples);
-            let delayed_r = Self::read(&self.lines[1], self.index, self.samples);
+            let mut pos = index as f32 - samples;
+            if pos < 0.0 {
+                pos += len_f;
+            }
+            let first = (pos as usize).min(len - 1);
+            let second = if first + 1 < len { first + 1 } else { 0 };
+            let frac = pos - (first as f32);
+            let om_f = 1.0 - frac;
+            let delayed_l = line_l[first] * om_f + line_l[second] * frac;
+            let delayed_r = line_r[first] * om_f + line_r[second] * frac;
 
-            // Damping lives inside the loop, so every repeat is darker than the
-            // one that fed it rather than the whole tail being filtered once.
-            self.damp_state[0] += (delayed_l - self.damp_state[0]) * damp_coeff;
-            self.damp_state[1] += (delayed_r - self.damp_state[1]) * damp_coeff;
+            damp_l += (delayed_l - damp_l) * damp_coeff;
+            damp_r += (delayed_r - damp_r) * damp_coeff;
 
-            if params.ping_pong {
-                // The input enters the left line only and the lines feed each
-                // other, so one echo train leaves the left channel first and the
-                // echoes alternate. Summing to mono first is what makes that
-                // work for a stereo input: a hard-panned right signal would
-                // otherwise never reach the left line.
+            if ping_pong {
                 let mono = (dry_l + dry_r) * 0.5;
-                self.lines[0][self.index] = mono + self.damp_state[1] * feedback;
-                self.lines[1][self.index] = self.damp_state[0] * feedback;
+                line_l[index] = mono + damp_r * feedback;
+                line_r[index] = damp_l * feedback;
             } else {
-                self.lines[0][self.index] = dry_l + self.damp_state[0] * feedback;
-                self.lines[1][self.index] = dry_r + self.damp_state[1] * feedback;
+                line_l[index] = dry_l + damp_l * feedback;
+                line_r[index] = dry_r + damp_r * feedback;
             }
 
             left[i] = dry_l + delayed_l * mix;
             right[i] = dry_r + delayed_r * mix;
 
-            self.index = (self.index + 1) % len;
-            self.samples += (self.target - self.samples) * TIME_SLEW;
+            index += 1;
+            if index >= len {
+                index = 0;
+            }
+            samples += (target - samples) * TIME_SLEW;
         }
+        self.index = index;
+        self.samples = samples;
+        self.damp_state[0] = damp_l;
+        self.damp_state[1] = damp_r;
     }
 }
 

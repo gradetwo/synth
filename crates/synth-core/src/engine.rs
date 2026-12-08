@@ -2876,12 +2876,15 @@ impl Engine {
             self.apply_fx_graph(frames);
             return;
         }
+        let ovr = self.resolve_fx_overrides();
+        for (slot, slot_ovr) in ovr.iter().enumerate() {
+            self.run_fx_slot(slot, frames, slot_ovr, None);
+        }
+    }
+
+    fn resolve_fx_overrides(&self) -> [[f32; OVR_SLOTS]; FX_SLOTS] {
         let time = self.params.delay_time_seconds();
         let max_time = self.delay_max_seconds();
-        // The per-node overrides and the one global sweep are resolved once per
-        // block (P9.3), like every other FX parameter: six nodes x four slots,
-        // no allocation, and no work at all when a node runs a kind with fewer
-        // than four overridable controls.
         let source = match self.params.ovr_source() {
             1 => self.graph_lfo,
             2 => self.graph_lfo2,
@@ -2889,186 +2892,210 @@ impl Engine {
             _ => 0.0,
         };
         let mut ovr = [[0.0f32; OVR_SLOTS]; FX_SLOTS];
-        for slot in 0..FX_SLOTS {
-            ovr[slot] = self.ovr_values_for(slot, time, max_time, source);
+        for (slot, out) in ovr.iter_mut().enumerate() {
+            *out = self.ovr_values_for(slot, time, max_time, source);
         }
-        for slot in 0..FX_SLOTS {
-            let kind = self.params.fx.chain[slot];
-            let parallel = self.params.fx.parallel[slot];
-            let fx = self.params.fx;
-            let ovr = ovr[slot];
-            match kind {
-                FxKind::None => {}
-                FxKind::Delay => {
-                    // The delay reads its parameters every block, so a change in
-                    // tempo, time or damping is picked up without a setter round
-                    // trip. When it is off the wet mix is zero, which is exactly
-                    // a bypass (the line keeps running so its tail does not pop
-                    // back when it is switched on again). Each position drives
-                    // its own line (P7.1); one with no line left passes through.
-                    // Its override slots (P9.3) are time, feedback, mix, damp.
-                    let Some(instance) = self.delay_for(slot) else { continue };
-                    self.delays[instance].process(
-                        DelayParams {
-                            time_s: ovr[0],
-                            feedback: ovr[1],
-                            mix: if fx.delay_on { ovr[2] } else { 0.0 },
-                            damp: ovr[3],
-                            ping_pong: fx.delay_ping_pong,
-                        },
-                        &mut self.fx_l[..frames],
-                        &mut self.fx_r[..frames],
-                        frames,
-                    );
-                }
-                FxKind::Reverb => {
-                    let mix = if fx.reverb_on { ovr[1] } else { 0.0 };
-                    if fx.reverb_mode == 1 && self.ir.has_ir() {
-                        // The imported response, trimmed so its level sits where
-                        // the patch expects the reverb to sit. Every convolution
-                        // node reads the shared spectra and keeps its own tail.
-                        if let Some(instance) = self.conv_for(slot) {
-                            let ir = &self.ir;
-                            self.convolvers[instance].process(
-                                ir,
-                                &mut self.fx_l[..frames],
-                                &mut self.fx_r[..frames],
-                                frames,
-                                mix * fx.conv_trim,
-                            );
-                        }
-                    } else {
-                        // Damped, modulated and with a pre-delay, which the old
-                        // Soundpipe `revsc` could not do. Its override slots are
-                        // size, mix, damp, pre-delay.
-                        self.reverbs[slot].set_params(ReverbParams {
-                            size: if fx.reverb_on { ovr[0] } else { 0.0 },
-                            damp: ovr[2],
-                            mix,
-                            width: fx.reverb_width,
-                            predelay: ovr[3],
-                        });
-                        self.reverbs[slot]
-                            .process(&mut self.fx_l[..frames], &mut self.fx_r[..frames]);
-                    }
-                }
-                FxKind::Chorus if fx.chorus_on && ovr[2] > 0.0 => {
-                    unsafe {
-                        gs_fx_chorus_set(self.fx_instance, slot as i32, ovr[0], ovr[1], 20.0, 0.25);
-                        gs_fx_chorus_block(self.fx_instance, 
-                            slot as i32,
-                            self.fx_l.as_ptr(),
-                            self.fx_r.as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.mix_effect(frames, ovr[2], parallel);
-                }
-                FxKind::Flanger if fx.flanger_on && ovr[2] > 0.0 => {
-                    unsafe {
-                        gs_fx_flanger_set(self.fx_instance, slot as i32, 0.5, ovr[1], 2.0, ovr[0]);
-                        gs_fx_flanger_block(self.fx_instance, 
-                            slot as i32,
-                            self.fx_l.as_ptr(),
-                            self.fx_r.as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.mix_effect(frames, ovr[2], parallel);
-                }
-                FxKind::Phaser if fx.phaser_on && ovr[2] > 0.0 => {
-                    unsafe {
-                        gs_fx_phaser_set(self.fx_instance, slot as i32, 0.8, ovr[1], ovr[0], 4);
-                        gs_fx_phaser_block(self.fx_instance, 
-                            slot as i32,
-                            self.fx_l.as_ptr(),
-                            self.fx_r.as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.mix_effect(frames, ovr[2], parallel);
-                }
-                FxKind::Drive if fx.drive_on && ovr[1] > 0.0 => {
-                    if self.oversampling() {
-                        // P6.5: the drive is the saturator the switch is for.
-                        // (The free-form graph has no latency compensation yet,
-                        // so it deliberately keeps the 1x drive — see the note
-                        // on `Engine::oversampling`.)
-                        self.drive_oversampled_amt(slot, frames, ovr[0]);
-                    } else {
-                        unsafe {
-                            gs_fx_overdrive_set(self.fx_instance, slot as i32, ovr[0]);
-                            gs_fx_overdrive_block(self.fx_instance, 
-                                slot as i32,
-                                self.fx_l.as_ptr(),
-                                self.fx_r.as_ptr(),
-                                self.osc_a.as_mut_ptr(),
-                                self.osc_b.as_mut_ptr(),
-                                frames as u32,
-                            );
-                        }
-                    }
-                    self.mix_effect(frames, ovr[1], parallel);
-                }
-                FxKind::Crush if fx.crush_on && ovr[3] > 0.0 => {
-                    self.crushers[slot].process(
-                        &self.fx_l[..frames],
-                        &self.fx_r[..frames],
-                        &mut self.osc_a,
-                        &mut self.osc_b,
-                        frames,
-                        CrushParams {
-                            bits: ovr[0],
-                            down: ovr[1],
-                            aa: ovr[2],
-                        },
-                        self.sample_rate,
-                    );
-                    self.mix_effect(frames, ovr[3], parallel);
-                }
-                FxKind::Eq if fx.eq_on && fx.eq_mix > 0.0 => {
-                    // Its override slots are the three band gains and the mid
-                    // frequency; everything else still comes from the kind.
-                    let mut eq = fx;
-                    eq.eq_low_gain = ovr[0];
-                    eq.eq_mid_gain = ovr[1];
-                    eq.eq_high_gain = ovr[2];
-                    eq.eq_mid_freq = ovr[3];
-                    self.eqs[slot].process(
-                        &self.fx_l[..frames],
-                        &self.fx_r[..frames],
-                        &mut self.osc_a,
-                        &mut self.osc_b,
-                        frames,
-                        eq_params(eq),
-                        self.sample_rate,
-                    );
-                    self.mix_effect(frames, fx.eq_mix, parallel);
-                }
-                FxKind::Transient if fx.transient_on && fx.transient_mix > 0.0 => {
-                    let mut shaper = fx;
-                    shaper.transient_attack = ovr[0];
-                    shaper.transient_sustain = ovr[1];
-                    shaper.transient_mix = ovr[2];
-                    self.transients[slot].process(
-                        &self.fx_l[..frames],
-                        &self.fx_r[..frames],
-                        &mut self.osc_a,
-                        &mut self.osc_b,
-                        frames,
-                        transient_params(shaper),
-                        self.sample_rate,
-                    );
-                    self.mix_effect(frames, shaper.transient_mix, parallel);
-                }
-                _ => {}
+        ovr
+    }
+
+    #[inline(never)]
+    fn blend_wet(
+        bus_l: &mut [f32],
+        bus_r: &mut [f32],
+        wet_l: &[f32],
+        wet_r: &[f32],
+        mix: f32,
+        parallel: bool,
+    ) {
+        let dry = if parallel { 1.0 } else { 1.0 - mix };
+        for i in 0..bus_l.len() {
+            bus_l[i] = bus_l[i] * dry + wet_l[i] * mix;
+            bus_r[i] = bus_r[i] * dry + wet_r[i] * mix;
+        }
+    }
+
+    /// Run one effect slot in-place on either the linear chain bus (`graph_base = None`)
+    /// or a routing-graph node buffer (`graph_base = Some(slot * MAX_BLOCK_SIZE)`).
+    fn run_fx_slot(
+        &mut self,
+        slot: usize,
+        frames: usize,
+        ovr: &[f32; OVR_SLOTS],
+        graph_base: Option<usize>,
+    ) {
+        let fx = self.params.fx;
+        let kind = fx.chain[slot];
+        let parallel = fx.parallel[slot];
+        let delay_inst = self.delay_for(slot);
+        let conv_inst = self.conv_for(slot);
+        let oversampling = self.oversampling();
+        let (bus_l, bus_r) = match graph_base {
+            None => (&mut self.fx_l[..frames], &mut self.fx_r[..frames]),
+            Some(b) => (
+                &mut self.graph_node_l[b..b + frames],
+                &mut self.graph_node_r[b..b + frames],
+            ),
+        };
+        match kind {
+            FxKind::None => {}
+            FxKind::Delay => {
+                let Some(instance) = delay_inst else { return };
+                self.delays[instance].process(
+                    DelayParams {
+                        time_s: ovr[0],
+                        feedback: ovr[1],
+                        mix: if fx.delay_on { ovr[2] } else { 0.0 },
+                        damp: ovr[3],
+                        ping_pong: fx.delay_ping_pong,
+                    },
+                    bus_l,
+                    bus_r,
+                    frames,
+                );
             }
+            FxKind::Reverb => {
+                let mix = if fx.reverb_on { ovr[1] } else { 0.0 };
+                if fx.reverb_mode == 1 && self.ir.has_ir() {
+                    if let Some(instance) = conv_inst {
+                        let ir = &self.ir;
+                        self.convolvers[instance].process(
+                            ir,
+                            bus_l,
+                            bus_r,
+                            frames,
+                            mix * fx.conv_trim,
+                        );
+                    }
+                } else {
+                    self.reverbs[slot].set_params(ReverbParams {
+                        size: if fx.reverb_on { ovr[0] } else { 0.0 },
+                        damp: ovr[2],
+                        mix,
+                        width: fx.reverb_width,
+                        predelay: ovr[3],
+                    });
+                    self.reverbs[slot].process(bus_l, bus_r);
+                }
+            }
+            FxKind::Chorus if fx.chorus_on && ovr[2] > 0.0 => {
+                unsafe {
+                    gs_fx_chorus_set(self.fx_instance, slot as i32, ovr[0], ovr[1], 20.0, 0.25);
+                    gs_fx_chorus_block(
+                        self.fx_instance,
+                        slot as i32,
+                        bus_l.as_ptr(),
+                        bus_r.as_ptr(),
+                        self.osc_a.as_mut_ptr(),
+                        self.osc_b.as_mut_ptr(),
+                        frames as u32,
+                    );
+                }
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[2], parallel);
+            }
+            FxKind::Flanger if fx.flanger_on && ovr[2] > 0.0 => {
+                unsafe {
+                    gs_fx_flanger_set(self.fx_instance, slot as i32, 0.5, ovr[1], 2.0, ovr[0]);
+                    gs_fx_flanger_block(
+                        self.fx_instance,
+                        slot as i32,
+                        bus_l.as_ptr(),
+                        bus_r.as_ptr(),
+                        self.osc_a.as_mut_ptr(),
+                        self.osc_b.as_mut_ptr(),
+                        frames as u32,
+                    );
+                }
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[2], parallel);
+            }
+            FxKind::Phaser if fx.phaser_on && ovr[2] > 0.0 => {
+                unsafe {
+                    gs_fx_phaser_set(self.fx_instance, slot as i32, 0.8, ovr[1], ovr[0], 4);
+                    gs_fx_phaser_block(
+                        self.fx_instance,
+                        slot as i32,
+                        bus_l.as_ptr(),
+                        bus_r.as_ptr(),
+                        self.osc_a.as_mut_ptr(),
+                        self.osc_b.as_mut_ptr(),
+                        frames as u32,
+                    );
+                }
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[2], parallel);
+            }
+            FxKind::Drive if fx.drive_on && ovr[1] > 0.0 => {
+                if oversampling && (graph_base.is_none() || Self::node_oversampled(FxKind::Drive)) {
+                    if graph_base.is_some() {
+                        self.drive_oversampled_node(slot, frames, ovr[0], parallel);
+                    } else {
+                        self.drive_oversampled_amt(slot, frames, ovr[0]);
+                        self.mix_effect(frames, ovr[1], parallel);
+                    }
+                } else {
+                    unsafe {
+                        gs_fx_overdrive_set(self.fx_instance, slot as i32, ovr[0]);
+                        gs_fx_overdrive_block(
+                            self.fx_instance,
+                            slot as i32,
+                            bus_l.as_ptr(),
+                            bus_r.as_ptr(),
+                            self.osc_a.as_mut_ptr(),
+                            self.osc_b.as_mut_ptr(),
+                            frames as u32,
+                        );
+                    }
+                    Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[1], parallel);
+                }
+            }
+            FxKind::Crush if fx.crush_on && ovr[3] > 0.0 => {
+                self.crushers[slot].process(
+                    bus_l,
+                    bus_r,
+                    &mut self.osc_a,
+                    &mut self.osc_b,
+                    frames,
+                    CrushParams {
+                        bits: ovr[0],
+                        down: ovr[1],
+                        aa: ovr[2],
+                    },
+                    self.sample_rate,
+                );
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], ovr[3], parallel);
+            }
+            FxKind::Eq if fx.eq_on && fx.eq_mix > 0.0 => {
+                let mut eq = fx;
+                eq.eq_low_gain = ovr[0];
+                eq.eq_mid_gain = ovr[1];
+                eq.eq_high_gain = ovr[2];
+                eq.eq_mid_freq = ovr[3];
+                self.eqs[slot].process(
+                    bus_l,
+                    bus_r,
+                    &mut self.osc_a,
+                    &mut self.osc_b,
+                    frames,
+                    eq_params(eq),
+                    self.sample_rate,
+                );
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], fx.eq_mix, parallel);
+            }
+            FxKind::Transient if fx.transient_on && fx.transient_mix > 0.0 => {
+                let mut shaper = fx;
+                shaper.transient_attack = ovr[0];
+                shaper.transient_sustain = ovr[1];
+                shaper.transient_mix = ovr[2];
+                self.transients[slot].process(
+                    bus_l,
+                    bus_r,
+                    &mut self.osc_a,
+                    &mut self.osc_b,
+                    frames,
+                    transient_params(shaper),
+                    self.sample_rate,
+                );
+                Self::blend_wet(bus_l, bus_r, &self.osc_a[..frames], &self.osc_b[..frames], shaper.transient_mix, parallel);
+            }
+            _ => {}
         }
     }
 
@@ -3438,188 +3465,19 @@ impl Engine {
     /// same one the chain uses: an insert crossfades, a send adds its wet signal
     /// to the untouched input.
     fn render_fx_node(&mut self, slot: usize, frames: usize, ovr: &[f32; OVR_SLOTS]) {
-        let fx = self.params.fx;
-        let kind = fx.chain[slot];
-        let parallel = fx.parallel[slot];
-        let base = slot * MAX_BLOCK_SIZE;
-        match kind {
-            FxKind::None => {}
-            FxKind::Delay => {
-                // Each delay node drives its own line (P7.1). A node beyond the
-                // pool's capacity has none and passes its input through, which
-                // the editor does not offer: the choice is disabled with the
-                // reason instead.
-                let Some(instance) = self.delay_for(slot) else { return };
-                // Runs even when it is off (mix 0), so the line keeps moving and
-                // switching it back on does not replay a stale tail.
-                let params = DelayParams {
-                    time_s: ovr[0],
-                    feedback: ovr[1],
-                    mix: if fx.delay_on { ovr[2] } else { 0.0 },
-                    damp: ovr[3],
-                    ping_pong: fx.delay_ping_pong,
-                };
-                self.delays[instance].process(
-                    params,
-                    &mut self.graph_node_l[base..base + frames],
-                    &mut self.graph_node_r[base..base + frames],
-                    frames,
-                );
-            }
-            FxKind::Reverb => {
-                let mix = if fx.reverb_on { ovr[1] } else { 0.0 };
-                if fx.reverb_mode == 1 && self.ir.has_ir() {
-                    // Two convolution nodes share the response's partition
-                    // spectra but never a delay line, so their tails stay apart.
-                    if let Some(instance) = self.conv_for(slot) {
-                        let ir = &self.ir;
-                        self.convolvers[instance].process(
-                            ir,
-                            &mut self.graph_node_l[base..base + frames],
-                            &mut self.graph_node_r[base..base + frames],
-                            frames,
-                            mix * fx.conv_trim,
-                        );
-                    }
-                } else {
-                    self.reverbs[slot].set_params(ReverbParams {
-                        size: if fx.reverb_on { ovr[0] } else { 0.0 },
-                        damp: ovr[2],
-                        mix,
-                        width: fx.reverb_width,
-                        predelay: ovr[3],
-                    });
-                    self.reverbs[slot].process(
-                        &mut self.graph_node_l[base..base + frames],
-                        &mut self.graph_node_r[base..base + frames],
-                    );
-                }
-            }
-            FxKind::Chorus if fx.chorus_on && ovr[2] > 0.0 => {
-                unsafe {
-                    gs_fx_chorus_set(self.fx_instance, slot as i32, ovr[0], ovr[1], 20.0, 0.25);
-                    gs_fx_chorus_block(self.fx_instance, 
-                        slot as i32,
-                        self.graph_node_l[base..].as_ptr(),
-                        self.graph_node_r[base..].as_ptr(),
-                        self.osc_a.as_mut_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
-                self.blend_node(slot, frames, ovr[2], parallel);
-            }
-            FxKind::Flanger if fx.flanger_on && ovr[2] > 0.0 => {
-                unsafe {
-                    gs_fx_flanger_set(self.fx_instance, slot as i32, 0.5, ovr[1], 2.0, ovr[0]);
-                    gs_fx_flanger_block(self.fx_instance, 
-                        slot as i32,
-                        self.graph_node_l[base..].as_ptr(),
-                        self.graph_node_r[base..].as_ptr(),
-                        self.osc_a.as_mut_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
-                self.blend_node(slot, frames, ovr[2], parallel);
-            }
-            FxKind::Phaser if fx.phaser_on && ovr[2] > 0.0 => {
-                unsafe {
-                    gs_fx_phaser_set(self.fx_instance, slot as i32, 0.8, ovr[1], ovr[0], 4);
-                    gs_fx_phaser_block(self.fx_instance, 
-                        slot as i32,
-                        self.graph_node_l[base..].as_ptr(),
-                        self.graph_node_r[base..].as_ptr(),
-                        self.osc_a.as_mut_ptr(),
-                        self.osc_b.as_mut_ptr(),
-                        frames as u32,
-                    );
-                }
-                self.blend_node(slot, frames, ovr[2], parallel);
-            }
-            FxKind::Drive if fx.drive_on && ovr[1] > 0.0 => {
-                if self.oversampling() && Self::node_oversampled(FxKind::Drive) {
-                    // P9.4: the node's own round trip, with its dry side delayed
-                    // to match, exactly like the chain's drive insert.
-                    self.drive_oversampled_node(slot, frames, ovr[0], parallel);
-                } else {
-                    unsafe {
-                        gs_fx_overdrive_set(self.fx_instance, slot as i32, ovr[0]);
-                        gs_fx_overdrive_block(self.fx_instance, 
-                            slot as i32,
-                            self.graph_node_l[base..].as_ptr(),
-                            self.graph_node_r[base..].as_ptr(),
-                            self.osc_a.as_mut_ptr(),
-                            self.osc_b.as_mut_ptr(),
-                            frames as u32,
-                        );
-                    }
-                    self.blend_node(slot, frames, ovr[1], parallel);
-                }
-            }
-            FxKind::Crush if fx.crush_on && ovr[3] > 0.0 => {
-                self.crushers[slot].process(
-                    &self.graph_node_l[base..base + frames],
-                    &self.graph_node_r[base..base + frames],
-                    &mut self.osc_a,
-                    &mut self.osc_b,
-                    frames,
-                    CrushParams {
-                        bits: ovr[0],
-                        down: ovr[1],
-                        aa: ovr[2],
-                    },
-                    self.sample_rate,
-                );
-                self.blend_node(slot, frames, ovr[3], parallel);
-            }
-            FxKind::Eq if fx.eq_on && fx.eq_mix > 0.0 => {
-                let mut eq = fx;
-                eq.eq_low_gain = ovr[0];
-                eq.eq_mid_gain = ovr[1];
-                eq.eq_high_gain = ovr[2];
-                eq.eq_mid_freq = ovr[3];
-                self.eqs[slot].process(
-                    &self.graph_node_l[base..base + frames],
-                    &self.graph_node_r[base..base + frames],
-                    &mut self.osc_a,
-                    &mut self.osc_b,
-                    frames,
-                    eq_params(eq),
-                    self.sample_rate,
-                );
-                self.blend_node(slot, frames, fx.eq_mix, parallel);
-            }
-            FxKind::Transient if fx.transient_on && fx.transient_mix > 0.0 => {
-                let mut shaper = fx;
-                shaper.transient_attack = ovr[0];
-                shaper.transient_sustain = ovr[1];
-                shaper.transient_mix = ovr[2];
-                self.transients[slot].process(
-                    &self.graph_node_l[base..base + frames],
-                    &self.graph_node_r[base..base + frames],
-                    &mut self.osc_a,
-                    &mut self.osc_b,
-                    frames,
-                    transient_params(shaper),
-                    self.sample_rate,
-                );
-                self.blend_node(slot, frames, shaper.transient_mix, parallel);
-            }
-            _ => {}
-        }
+        self.run_fx_slot(slot, frames, ovr, Some(slot * MAX_BLOCK_SIZE));
     }
 
-    /// Fold a node's wet signal (in `osc_a/osc_b`) into its own buffer.
     fn blend_node(&mut self, slot: usize, frames: usize, mix: f32, parallel: bool) {
-        let dry = if parallel { 1.0 } else { 1.0 - mix };
-        let base = slot * MAX_BLOCK_SIZE;
-        for i in 0..frames {
-            self.graph_node_l[base + i] =
-                self.graph_node_l[base + i] * dry + self.osc_a[i] * mix;
-            self.graph_node_r[base + i] =
-                self.graph_node_r[base + i] * dry + self.osc_b[i] * mix;
-        }
+        let b = slot * MAX_BLOCK_SIZE;
+        Self::blend_wet(
+            &mut self.graph_node_l[b..b + frames],
+            &mut self.graph_node_r[b..b + frames],
+            &self.osc_a[..frames],
+            &self.osc_b[..frames],
+            mix,
+            parallel,
+        );
     }
 
     /// Fold an effect's wet signal into the bus.
@@ -3951,11 +3809,14 @@ impl Engine {
     }
 
     fn mix_effect(&mut self, frames: usize, mix: f32, parallel: bool) {
-        let dry = if parallel { 1.0 } else { 1.0 - mix };
-        for i in 0..frames {
-            self.fx_l[i] = self.fx_l[i] * dry + self.osc_a[i] * mix;
-            self.fx_r[i] = self.fx_r[i] * dry + self.osc_b[i] * mix;
-        }
+        Self::blend_wet(
+            &mut self.fx_l[..frames],
+            &mut self.fx_r[..frames],
+            &self.osc_a[..frames],
+            &self.osc_b[..frames],
+            mix,
+            parallel,
+        );
     }
 }
 
