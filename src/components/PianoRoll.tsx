@@ -632,7 +632,14 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
     if (noteEl?.dataset.note) {
       const current = rollSession.getDoc().notes.find((n) => n.id === noteEl.dataset.note);
       if (!current) return;
-      const handle = (event.target as HTMLElement).dataset.handle;
+      // The handle strip is 7px wide; on a phone (and in Firefox's
+      // sub-pixel hit testing) a press aimed at it can land on the note
+      // body instead, turning a resize into a move. Judge by proximity to
+      // the note's edges as well as by the handle element itself.
+      const rect = noteEl.getBoundingClientRect();
+      const handle =
+        (event.target as HTMLElement).dataset.handle ??
+        (event.clientX >= rect.right - 12 ? 'r' : event.clientX <= rect.left + 12 ? 'l' : undefined);
       selectOnPress(event, current.id);
       // Grabbing the set (rather than a Ctrl/Shift gesture) moves all of it;
       // a resize handle only ever resizes the note it was taken hold of.

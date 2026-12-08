@@ -144,6 +144,13 @@ export class AudioEngine {
   /** …and for the sample, which also carries the rate it was recorded at. */
   private pendingSample: { samples: Float32Array; rate: number } | null = null;
   private deferredSamples: ((result: WavetableResult) => void)[] = [];
+  /**
+   * Notes pressed before the core answered `ready`, keyed by MIDI note.
+   * Port messages sent that early are lost (see `wasmReady`), so a key held
+   * through startup used to stay silent until it was pressed again; these
+   * are replayed on `ready` and dropped by a matching `noteOff`.
+   */
+  private pendingNotes = new Map<number, { velocity: number; pan: number }>();
 
   ctx: AudioContext | null = null;
   node: AudioWorkletNode | null = null;
@@ -427,6 +434,10 @@ export class AudioEngine {
             // A cycle imported before the core finished instantiating would have
             // been dropped: send it now instead of losing the player's waveform.
             this.wasmReady = true;
+            for (const [note, held] of this.pendingNotes) {
+              this.noteOn(note, held.velocity, held.pan);
+            }
+            this.pendingNotes.clear();
             this.flushWavetable();
             this.flushIr();
             this.flushSample();
@@ -516,6 +527,7 @@ export class AudioEngine {
     this.masterGain = null;
     this.loadPromise = null;
     this.wasmReady = false;
+    this.pendingNotes.clear();
     const waiters = this.deferredImports;
     this.deferredImports = [];
     for (const resolve of waiters) resolve({ ok: false, code: -2 });
@@ -714,6 +726,10 @@ export class AudioEngine {
    */
   noteOn(note: number, velocity = 1, pan = 0) {
     const level = clamp(velocity, 0, 1);
+    if (!this.wasmReady) {
+      this.pendingNotes.set(note, { velocity: level, pan });
+      return;
+    }
     if (Math.abs(pan) < 0.005) {
       const buf = new Uint8Array([0x90, note & 0x7f, Math.round(level * 127)]);
       this.node?.port.postMessage(buf.buffer, [buf.buffer]);
@@ -728,6 +744,7 @@ export class AudioEngine {
   }
 
   noteOff(note: number) {
+    this.pendingNotes.delete(note);
     const buf = new Uint8Array([0x80, note & 0x7f, 0]);
     this.node?.port.postMessage(buf.buffer, [buf.buffer]);
   }
