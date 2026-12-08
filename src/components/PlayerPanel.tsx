@@ -503,6 +503,24 @@ export function PlayerPanel({
     return () => window.clearTimeout(id);
   }, [ab, player.playing, player.duration]);
 
+  // An explicit stop ends the comparison even when the song already ran to
+  // its end: `playing` is already false then, so the effect above sees no
+  // transition, and the panel sync deliberately ignores time-only changes.
+  // Watch the transport directly for stopped-at-zero. A take switch passes
+  // through that state inside load(), but seeks or resumes synchronously,
+  // so the recheck on the next tick tells a real stop from a switch.
+  useEffect(
+    () =>
+      midiPlayer.subscribe((state) => {
+        if (!abApi.current.ab || state.playing || state.time !== 0) return;
+        window.setTimeout(() => {
+          const now = midiPlayer.getState();
+          if (abApi.current.ab && !now.playing && now.time === 0) abApi.current.stopAb();
+        }, 0);
+      }),
+    [],
+  );
+
   /** Width of the resize handle in bar-percent units, from the pixel width. */
   const edgePercent = (width: number): number => Math.min(12, (EDGE_PX / Math.max(1, width)) * 100);
 

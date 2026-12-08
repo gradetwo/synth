@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures';
+import { hostAudioUnavailableReason } from './audio-host';
 
 async function boot(page: import('@playwright/test').Page) {
   await page.goto('/');
@@ -196,6 +197,10 @@ test.describe('signal flow animation', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test('nodes redraw and wires flow while a note sounds', async ({ page }) => {
+    // Active wires follow the analyser, which only runs where the host has
+    // an audio device; skip with that reading instead of failing the host.
+    const hostSkip = await hostAudioUnavailableReason(page);
+    test.skip(hostSkip !== null, hostSkip ?? undefined);
     await boot(page);
     const key = page.locator('.wkey').first();
     const box = (await key.boundingBox())!;

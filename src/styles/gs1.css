@@ -1957,7 +1957,7 @@ input,textarea,[contenteditable='true']{
   display:flex;align-items:center;overflow:visible}
 .roll-note:active{cursor:grabbing}
 .roll-note.sel{outline:2px solid var(--sel-ring);outline-offset:-1px;z-index:2}
-.rn-handle{position:absolute;top:0;right:0;bottom:0;width:7px;cursor:ew-resize;
+.rn-handle{position:absolute;top:0;right:0;bottom:0;width:7px;cursor:ew-resize;touch-action:none;
   background:linear-gradient(90deg,transparent,var(--shadow-1))}
 .rn-handle.left{left:0;right:auto;
   background:linear-gradient(270deg,transparent,var(--shadow-1))}

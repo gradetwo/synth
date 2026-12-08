@@ -11,7 +11,7 @@ permissions:
 
 on:
   push:
-    branches: [main, master, 'feat/**']
+    branches: [main, 'feat/**']
   pull_request:
   schedule:
     # Nightly at 19:00 UTC (03:00 Beijing): the engines that are not worth a run
@@ -337,11 +337,16 @@ jobs:
       # Release: the fingerprint tests need release speed, and the package
       # script builds release too. --test-threads=1: the engine is a
       # process singleton with global C++ voice state.
+      # Linux skips both steps: the `verify` job already runs the identical
+      # commands on ubuntu-latest, so this leg's unique signal is the
+      # moduleinfo check above and the packaged bundle below.
       - name: VST3 plugin tests (release)
+        if: runner.os != 'Linux'
         shell: bash
         run: npm run test:vst3
 
       - name: VST3 plugin clippy
+        if: runner.os != 'Linux'
         shell: bash
         run: npm run verify:clippy-vst3
 

@@ -234,6 +234,8 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
   const marqueeAnchor = useRef<GridAnchor | null>(null);
   const clipboard = useRef<NoteClipboard | null>(null);
   const gesture = useRef<Gesture | null>(null);
+  /** Firefox phone emulation sends mouse events without pointer events. */
+  const mouseGesture = useRef(false);
   const lastPitch = useRef<number | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -600,7 +602,7 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
    * one, and every place that asks "is this an additive selection?" has to ask
    * the same question.
    */
-  const selectOnPress = (event: React.PointerEvent<HTMLDivElement>, id: string) => {
+  const selectOnPress = (event: React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>, id: string) => {
     const notes = rollSession.getDoc().notes;
     const mod = event.metaKey || event.ctrlKey || multiRef.current;
     if (event.shiftKey) {
@@ -625,14 +627,23 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
     setAnchor(id);
   };
 
-  const onGridPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
+  const onGridPointerDown = (event: React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) => {
+    if (('pointerType' in event && event.pointerType === 'mouse') || !('pointerType' in event)) {
+      if (event.button !== 0) return;
+    }
     beforeGesture.current = rollSession.getDoc();
     const noteEl = (event.target as HTMLElement).closest('.roll-note') as HTMLElement | null;
     if (noteEl?.dataset.note) {
       const current = rollSession.getDoc().notes.find((n) => n.id === noteEl.dataset.note);
       if (!current) return;
-      const handle = (event.target as HTMLElement).dataset.handle;
+      // The handle strip is 7px wide; on a phone (and in Firefox's
+      // sub-pixel hit testing) a press aimed at it can land on the note
+      // body instead, turning a resize into a move. Judge by proximity to
+      // the note's edges as well as by the handle element itself.
+      const rect = noteEl.getBoundingClientRect();
+      const handle =
+        (event.target as HTMLElement).dataset.handle ??
+        (event.clientX >= rect.right - 12 ? 'r' : event.clientX <= rect.left + 12 ? 'l' : undefined);
       selectOnPress(event, current.id);
       // Grabbing the set (rather than a Ctrl/Shift gesture) moves all of it;
       // a resize handle only ever resizes the note it was taken hold of.
@@ -653,7 +664,7 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
         y: event.clientY,
         moved: false,
       };
-      event.currentTarget.setPointerCapture(event.pointerId);
+      if ('pointerId' in event) event.currentTarget.setPointerCapture(event.pointerId);
       event.preventDefault();
       return;
     }
@@ -668,7 +679,7 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
     };
   };
 
-  const onGridPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+  const onGridPointerMove = (event: React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) => {
     // The selection box is handled first and independently of the gesture: it
     // starts as a `tap`, and clearing the gesture at that moment is what stops
     // the box from being mistaken for a draw. `marqueeRef` is what says "a box
@@ -775,7 +786,22 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
     }
   };
 
-  const onGridPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+  const onGridMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (gesture.current || marqueeRef.current) return;
+    mouseGesture.current = true;
+    onGridPointerDown(event);
+    if (!gesture.current) mouseGesture.current = false;
+  };
+  const onGridMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (mouseGesture.current) onGridPointerMove(event);
+  };
+  const onGridMouseUp = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!mouseGesture.current) return;
+    mouseGesture.current = false;
+    onGridPointerUp(event);
+  };
+
+  const onGridPointerUp = (event: React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) => {
     const g: Gesture | null = gesture.current;
     const dragged = marqueeRef.current !== null;
     gesture.current = null;
@@ -1495,6 +1521,9 @@ export function PianoRoll({ open, onClose }: { open: boolean; onClose: () => voi
               onPointerDown={onGridPointerDown}
               onPointerMove={onGridPointerMove}
               onPointerUp={onGridPointerUp}
+              onMouseDown={onGridMouseDown}
+              onMouseMove={onGridMouseMove}
+              onMouseUp={onGridMouseUp}
               onPointerCancel={() => {
                 gesture.current = null;
                 marqueeRef.current = null;

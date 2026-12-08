@@ -35,27 +35,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install Rust + wasm target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - name: Install clang (vendored C/C++ -> wasm)
-        run: sudo apt-get update && sudo apt-get install -y clang llvm
-
-      - name: Install dependencies
-        run: npm ci
-
+      # Decide first, install later: most main pushes carry no new version
+      # (the tag already exists) and should_run=false, so the Node/Rust/clang
+      # setup and `npm ci` below are gated on it instead of running on every
+      # push only to be thrown away. Reading the version needs no Node --
+      # python3 ships on the runner.
       - name: Determine version & tag
         id: meta
         run: |
-          PKG_VER=$(node -p "require('./package.json').version")
+          PKG_VER=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.tag }}" ]]; then
             TAG="${{ inputs.tag }}"
             VERSION="${TAG#v}"
@@ -93,6 +81,27 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "GROOVE SYNTH GS-1 $TAG"
           git push origin "$TAG"
+
+      - name: Setup Node.js
+        if: steps.meta.outputs.should_run == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust + wasm target
+        if: steps.meta.outputs.should_run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install clang (vendored C/C++ -> wasm)
+        if: steps.meta.outputs.should_run == 'true'
+        run: sudo apt-get update && sudo apt-get install -y clang llvm
+
+      - name: Install dependencies
+        if: steps.meta.outputs.should_run == 'true'
+        run: npm ci
 
       - name: Release preflight verification
         if: steps.meta.outputs.should_run == 'true'

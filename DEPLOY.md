@@ -181,12 +181,12 @@ CMD ["nginx", "-g", "daemon off;"]
 | 作业 | 内容 |
 | --- | --- |
 | `verify` | Rust 测试、前端/Worklet 测试、lint、生产构建、**SIMD 与标量两套 WASM 门禁**、dist 完整性、体积预算、音频质量门禁（时域+频域）、DSP 指纹基线、Chromium 端到端（`npm run test:e2e`）与**隔离单跑的性能套件**（`npm run test:perf`，1 worker；fps 守卫在并行套件里测的是主机争用，v1.111.0 起单独跑）；`dist/` 作为产物上传 |
-| `nightly`（**只由 schedule 触发**，见下） | 在 **WebKit 与 Firefox** 上各跑一遍**全量**端到端（`npm run nightly -- --engines=<e> --all`）+ `npm run bench:long`，产物保留 14 天；这些引擎涉及 AudioWorklet、WebAudio 手势、文件导入、Service Worker 与触屏，Chromium 跑得再绿也代表不了它们 |
+| `nightly` | 三引擎**全量**端到端（`npm run nightly -- --engines=<e> --all`）：schedule 触发时逐引擎无守卫硬跑 + `npm run bench:long`；push/PR 时三引擎整包只作报告（continue-on-error，不阻塞）。产物保留 14 天；这些引擎涉及 AudioWorklet、WebAudio 手势、文件导入、Service Worker 与触屏，Chromium 跑得再绿也代表不了它们 |
 | ~~`e2e-engines`~~ | **已删除**：它每次 push/PR 都阻塞式跑整包 WebKit，而 WebKit 整包实测 **42.7 min**（连「最相关的 50 条」都要 **19.1 min**）⇒ 按用户 2026-09-14 的 **20 分钟判据**属于慢轨。覆盖率没有缩水，改由 `nightly` 的 `--all` 承担 |
 
 本地只需 `npm run verify` + `npm run test:e2e` + `npm run test:perf`：`npm run verify` 里含 `verify:ci`，
-它会检查上面的门禁没有被误删，也检查慢引擎（WebKit/Firefox）**只**出现在 schedule 触发的作业里
-（往 push 触发的作业里加 `--project=webkit` 会当场判红）。
+它会检查上面的门禁没有被误删，也检查慢引擎（WebKit/Firefox）在 push/PR 上只作报告、
+schedule 上才硬跑（把守卫去掉会当场判红）。
 
 **本机其实装了两个引擎**（浏览器在 `~/.cache/ms-playwright`，第三次全面回归跑过 Firefox 155 与 WebKit），
 所以慢轨**可以在本机复现**，不必只信 CI：
