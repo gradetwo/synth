@@ -228,7 +228,7 @@ fn check_file(path: &str, oversampled: bool, test_name: &str) {
             measured.stereo,
             0.25,
         );
-        // Band tolerance, 0.5 dB everywhere except one documented case:
+        // Band tolerance, 0.5 dB everywhere except documented cases:
         // crushbass at 1x needs 2.0 dB. Its 6-bit quantiser turns cross-platform
         // libm ulp differences (tanh/exp in the driven ladder filter feeding the
         // crusher) into one-step flips at quantisation boundaries, which move
@@ -237,8 +237,18 @@ fn check_file(path: &str, oversampled: bool, test_name: &str) {
         // render is bit-identical across runs, so this is platform float, not
         // a logic gap; 2.0 dB still catches any real regression (logic errors
         // moved bands by 10+ dB during development).
-        let band_tol = if preset.id == "crushbass" && !oversampled {
+        // tapecrush/graphpump at 1x need 1.0 dB for the same reason: the
+        // baseline is recorded from the WASM render, and the f64 quadrature
+        // sine LFO's libm sin/cos differ by ulps native-vs-WASM, which the
+        // crush/graph residue amplifies at noise-floor bands only (observed
+        // worst 0.74 dB at -114 dB or below, identical on linux/windows/macos;
+        // rms/peak/stereo exact, 2x green).
+        let band_tol = if oversampled {
+            0.5
+        } else if preset.id == "crushbass" {
             2.0
+        } else if preset.id == "tapecrush" || preset.id == "graphpump" {
+            1.0
         } else {
             0.5
         };
