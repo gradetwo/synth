@@ -526,8 +526,6 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
   background:linear-gradient(180deg,var(--bg-drawer),var(--bg-drawer-2));border-left:1px solid var(--border-hi);
   transform:translateX(102%);transition:transform .32s cubic-bezier(.22,.9,.3,1);
   display:flex;flex-direction:column;box-shadow:-20px 0 60px var(--shadow-2)}
-body.drawer-open .drawer{transform:none}
-body.drawer-open .drawer-mask{opacity:1;pointer-events:auto}
 .drawer-head{display:flex;align-items:center;justify-content:space-between;
   padding:calc(16px + env(safe-area-inset-top)) 18px 16px;border-bottom:1px solid var(--line-soft)}
 .d-title{font:700 12px/1 var(--grot);letter-spacing:.16em;color:var(--accent)}
@@ -537,11 +535,16 @@ body.drawer-open .drawer-mask{opacity:1;pointer-events:auto}
 .d-search{margin:14px 16px 0;position:relative}
 .d-search input{width:100%;background:var(--bg-socket);border:1px solid var(--border);
   border-radius:9px;color:var(--txt-1);font:500 12px/1 var(--grot);
-  padding:11px 12px 11px 36px;outline:none}
+  padding:11px 30px 11px 36px;outline:none}
 .d-search input:focus{border-color:var(--accent-dim)}
 .d-search svg{position:absolute;left:11px;top:50%;transform:translateY(-50%)}
-.d-cats{display:flex;flex-wrap:wrap;gap:6px;padding:12px 16px 4px}
-.chip{font:600 9px/1 var(--mono);letter-spacing:.06em;color:var(--txt-dim);
+.d-clear{position:absolute;right:8px;top:50%;transform:translateY(-50%);
+  width:22px;height:22px;border:none;border-radius:50%;background:var(--bg-raise);
+  color:var(--txt-2);font:600 10px/1 var(--grot);cursor:pointer;display:grid;place-items:center}
+.d-clear:hover{color:var(--txt-1);background:var(--border-hi)}
+.d-cats{display:flex;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:6px;padding:12px 16px 6px}
+.d-cats::-webkit-scrollbar{display:none}
+.chip{flex:none;white-space:nowrap;font:600 9px/1 var(--mono);letter-spacing:.06em;color:var(--txt-dim);
   border:1px solid var(--border);border-radius:20px;padding:6px 11px;
   cursor:pointer;transition:.15s;background:none}
 .chip:hover{color:var(--txt-2)}
@@ -575,12 +578,6 @@ body.drawer-open .drawer-mask{opacity:1;pointer-events:auto}
 .d-foot{padding:14px 18px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--line-soft);
   font:500 9.5px/1 var(--mono);color:var(--txt-dim)}
 
-.knob-tooltip{position:fixed;z-index:80;pointer-events:none;opacity:0;transition:opacity .1s;
-  background:var(--bg-canvas);border:1px solid var(--accent-dim);border-radius:7px;
-  padding:7px 11px;font:600 12px/1 var(--mono);color:var(--accent);
-  transform:translate(-50%,-130%);white-space:nowrap;
-  box-shadow:0 6px 18px var(--shadow-2);font-variant-numeric:tabular-nums}
-.knob-tooltip.show{opacity:1}
 .toast{position:fixed;left:50%;top:64px;transform:translate(-50%,-12px);z-index:90;opacity:0;
   background:var(--bg-pop);border:1px solid var(--border-hi);border-radius:10px;
   padding:12px 18px;font:600 12px/1 var(--grot);color:var(--txt-1);
@@ -596,10 +593,8 @@ body.off .brand-mark svg *{stroke:var(--stroke-dim)}
 @media (max-width:1240px){
   .display-row{grid-template-columns:1.3fr 1fr}
   .panel.monitor-panel{grid-column:1/3}
-  .module.fx{grid-column:1/3}
 }
 @media (max-width:860px){
-  .module.fx{grid-column:auto}
   .topbar{flex-wrap:wrap}
   .preset-ctrl{order:3;width:100%;flex-basis:100%}
   .kbd-bar{grid-template-columns:1fr}
@@ -683,7 +678,7 @@ button{touch-action:manipulation}
 .guide-foot,.release-archive-note{margin-top:26px;padding-top:14px;border-top:1px solid var(--line-soft);
   font:500 10px/1.5 var(--mono);color:var(--txt-dim);text-align:center}
 .release-repo{color:var(--accent);text-decoration:none;border-bottom:1px dotted currentColor}
-.release-repo:hover{color:var(--txt)}
+.release-repo:hover{color:var(--txt-1)}
 @media (max-width:720px){
   .guide{width:100vw;height:100vh;max-height:none;border-radius:0;border:none}
   .guide-head{padding:calc(12px + env(safe-area-inset-top)) 14px 12px}
@@ -824,7 +819,7 @@ button{touch-action:manipulation}
   .note-display.chord .nd-val{font-size:30px;min-height:30px}
   .modules{gap:10px}
   .module{padding:11px 10px 12px}
-  .knob{min-width:52px}
+  .knob{flex:0 0 60px;min-width:60px}
   .knob-dial{width:46px;height:46px}
   .knob.big .knob-dial{width:66px;height:66px}
   .kbd-bar{padding:12px 10px calc(12px + env(safe-area-inset-bottom));gap:12px}
@@ -1533,7 +1528,7 @@ input,textarea,[contenteditable='true']{
   background:var(--bg-socket);border:1px solid var(--line-soft-2);overflow:hidden}
 .layer-note{position:absolute;top:3px;bottom:3px;border-radius:2px;pointer-events:none;
   background:color-mix(in srgb,var(--accent) 65%,transparent)}
-.layer-note.selected{background:var(--accent);box-shadow:0 0 0 1px var(--accent-hi)}
+.layer-note.selected{background:var(--accent);box-shadow:0 0 0 1px var(--sel-ring)}
 /* In note mode the bar grows a little so a 14 px target is easier to grab. */
 .layer-strip[data-mode='notes'] .layer-map{height:20px;cursor:grab}
 .layer-strip[data-mode='notes'] .layer-note{top:4px;bottom:4px}
@@ -2162,6 +2157,7 @@ input,textarea,[contenteditable='true']{
 
 /* Changelog: the guide shell without the section nav, one release per block.
    The version this build reports is tinted so "what's new" is obvious. */
+.guide.changelog{width:min(680px,94vw)}
 .changelog .guide-body{grid-template-columns:1fr}
 .changelog-list{overflow-y:auto;padding:18px 22px 40px}
 .changelog-list::-webkit-scrollbar{width:9px}
@@ -2169,10 +2165,10 @@ input,textarea,[contenteditable='true']{
 .release{border-top:1px solid var(--line-soft);padding:14px 0 6px}
 .release:first-of-type{border-top:none}
 .release.current{background:var(--accent-tint);border-radius:11px;padding:13px 15px 7px;
-  border-top:none;margin-bottom:8px;box-shadow:inset 0 0 0 1px var(--accent-tint-line)}
+  border-top:none;margin-bottom:8px;box-shadow:inset 0 0 0 1px var(--accent-tint-line,var(--accent-dim))}
 .release-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px}
 .release-version{font:800 13px/1 var(--grot);letter-spacing:.04em;color:var(--txt-1)}
-.release.current .release-version{color:var(--accent-ink)}
+.release.current .release-version{color:var(--accent-ink,var(--accent))}
 .release-badge{font:700 8.5px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;
   background:var(--accent);color:var(--chip-ink,#12151c);border-radius:5px;padding:3px 6px}
 .release-kind{font:700 8.5px/1 var(--mono);letter-spacing:.08em;padding:3px 7px;border-radius:5px;
@@ -2183,60 +2179,45 @@ input,textarea,[contenteditable='true']{
 .release .guide-ul{margin:0}
 .release .guide-ul li{font-size:12.5px;line-height:1.65}
 
-/* Audio settings: a readout panel, same shell as the changelog. */
+/* Audio settings: compact diagnostic grid + card sections. */
+.guide.audio-settings{width:min(580px,94vw)}
 .audio-settings .guide-body{grid-template-columns:1fr}
-.audio-settings .guide{max-width:560px}
-.audio-body{overflow-y:auto;padding:18px 22px 40px;display:flex;flex-direction:column;gap:2px}
-.audio-row{display:grid;grid-template-columns:120px 1fr;gap:4px 12px;align-items:baseline;
-  padding:9px 0;border-bottom:1px solid var(--line-soft)}
-.audio-label{font:600 10px/1.2 var(--mono);letter-spacing:.08em;color:var(--txt-dim);
+.audio-body{overflow-y:auto;padding:16px 20px 32px;display:flex;flex-direction:column;gap:10px}
+.audio-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.audio-row{display:flex;flex-direction:column;gap:4px;padding:9px 11px;
+  background:var(--bg-inset);border:1px solid var(--line-soft);border-radius:9px}
+.audio-label{font:600 9.5px/1.2 var(--mono);letter-spacing:.08em;color:var(--txt-dim);
   text-transform:uppercase}
 .audio-value{font:700 12.5px/1.2 var(--grot);color:var(--txt-1);font-variant-numeric:tabular-nums}
-.audio-load.hot{color:#ff6b6b}
-.audio-hint-text{grid-column:2;font:500 10.5px/1.4 var(--grot);color:var(--txt-dim)}
-.audio-poly{padding:14px 0 4px;display:flex;flex-direction:column;gap:8px}
-.audio-poly .seg{width:100%}
+.audio-load.hot{color:var(--danger)}
+.audio-hint-text{font:500 10px/1.4 var(--grot);color:var(--txt-dim)}
+.audio-poly,.audio-cc{display:flex;flex-direction:column;gap:8px;padding:11px 12px;
+  background:var(--bg-inset);border:1px solid var(--line-soft);border-radius:10px}
+.audio-poly .seg{width:100%;margin-bottom:0}
 .audio-poly-seg .seg-btn{flex:1}
 .audio-note{margin:0;font:500 10.5px/1.5 var(--grot);color:var(--txt-dim)}
-.audio-resume{align-self:flex-start;margin-top:12px}
+.audio-resume{align-self:flex-start;margin-top:4px}
 
 /* Running version on the start card. */
 .start-version{margin:14px 0 0;font:600 10.5px/1.4 var(--mono);letter-spacing:.06em;
   color:var(--txt-dim);text-align:center}
 
-/* Temperament picker in the drawer. */
-.d-temperament,
-.d-scene,
-.d-velocity{display:flex;align-items:center;justify-content:space-between;gap:10px;
-  padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--fill-1)}
-.d-temperament span,
-.d-scene span,
-.d-velocity span{font:600 10.5px/1.3 var(--grot);letter-spacing:.04em;color:var(--txt-dim)}
-.d-temperament select,
-.d-scene select,
-.d-velocity select{flex:1;min-width:0;font:600 11px/1.4 var(--grot);color:var(--txt-1);
-  background:var(--fill-2);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
-.d-scene{display:flex;align-items:center;gap:8px}
-.d-scene select{flex:1;min-width:0}
-
-/* CC mapping section in the audio panel. */
-.audio-cc{padding:14px 0 4px;display:flex;flex-direction:column;gap:8px;
-  border-top:1px solid var(--line-soft);margin-top:10px}
+/* CC mapping & output pickers in the audio panel. */
 .audio-cc-row,
 .audio-output-row{display:flex;gap:8px;align-items:center}
 .audio-cc-row select,
 .audio-output-row select{flex:1;min-width:0;font:600 11px/1.4 var(--grot);color:var(--txt-1);
-  background:var(--fill-2);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+  background:var(--bg-socket);border:1px solid var(--border);border-radius:8px;padding:6px 8px}
 .audio-cc-row .roll-btn,
 .audio-output-row .roll-btn{flex:0 0 auto;padding:6px 12px}
 
-/* Checkbox row in the audio panel (MPE). */
+/* Checkbox row in the audio panel (MPE / MIDI out). */
 .audio-toggle{display:flex;align-items:flex-start;gap:8px;cursor:pointer;
-  font:500 10.5px/1.5 var(--grot);color:var(--txt-dim)}
-.audio-toggle input{accent-color:var(--accent);margin-top:1px}
+  font:500 10.5px/1.5 var(--grot);color:var(--txt-2)}
+.audio-toggle input{accent-color:var(--accent);margin-top:2px}
 
 /* Quantise picker in the transport row. */
 .player-quantise{display:flex;align-items:center;gap:6px;font:600 10px/1.2 var(--grot);
   color:var(--txt-dim)}
-.player-quantise select{font:600 10.5px/1.4 var(--grot);color:var(--txt-1);background:var(--fill-2);
-  border:1px solid var(--line);border-radius:7px;padding:4px 6px}
+.player-quantise select{font:600 10.5px/1.4 var(--grot);color:var(--txt-1);background:var(--bg-socket);
+  border:1px solid var(--border);border-radius:7px;padding:4px 6px}

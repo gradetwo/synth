@@ -92,6 +92,11 @@ export function PresetDrawer({ open, onClose }: { open: boolean; onClose: () => 
             autoComplete="off"
             aria-label={t('drawer.search')}
           />
+          {query ? (
+            <button type="button" className="d-clear" onClick={() => setQuery('')} aria-label="Clear">
+              ✕
+            </button>
+          ) : null}
         </div>
         <div className="d-cats">
           {PRESET_CATEGORIES.map((c) => (
