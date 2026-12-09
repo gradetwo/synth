@@ -8,5 +8,11 @@
     "name": "groove-synth-gs1",
     "observability": {
         "enabled": true
-    }
+    },
+    "routes": [
+        {
+            "custom_domain": true,
+            "pattern": "synth.wangda.today"
+        }
+    ]
 }
