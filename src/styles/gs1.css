@@ -156,9 +156,6 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
 
 /* ── 模块 ── */
 .modules{margin-top:14px;display:flex;flex-direction:column;gap:12px}
-.chain-row{display:grid;gap:12px}
-.chain-a{grid-template-columns:repeat(4,1fr)}
-.chain-b{grid-template-columns:1.05fr 1.3fr 1.65fr}
 .module{--mc:var(--accent);
   background:linear-gradient(180deg,var(--bg-module-hi),var(--bg-module) 40%,var(--bg-raise));
   border:1px solid var(--border);border-radius:12px;position:relative;
@@ -247,9 +244,9 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
   flex-wrap:wrap}
 .fxg-title{font:700 11px/1 var(--grot);letter-spacing:.14em;color:var(--accent);margin-right:auto;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fxg-head .seg{display:inline-flex;gap:2px}
-.fxg-view button{height:26px;min-width:52px;border-radius:7px;border:1px solid var(--border);
-  background:var(--bg-inset);color:var(--txt-dim);font:600 9px/1 var(--mono);cursor:pointer}
+.fxg-head .seg{display:inline-flex;gap:2px;margin-bottom:0;padding:2px}
+.fxg-view button{height:26px;min-width:52px;padding:0 8px;border-radius:6px;border:1px solid transparent;
+  background:transparent;color:var(--txt-dim);font:600 9px/1 var(--mono);cursor:pointer}
 .fxg-view button.on{color:var(--accent);border-color:var(--accent-dim);background:var(--accent-tint)}
 .fxg-rebuild,.fxg-close{height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--border);
   background:var(--bg-inset);color:var(--txt-2);font:600 9px/1 var(--mono);cursor:pointer;flex:none}
@@ -411,12 +408,14 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
 
 .filter-grid{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;align-items:center}
 .filter-side{display:grid;grid-template-columns:1fr 1fr;gap:8px 6px;justify-items:center}
-.toggle-cell{display:flex;align-items:center;gap:7px;justify-content:center;padding-bottom:4px}
+.filter-toggles{grid-column:1/-1;width:100%;display:flex;align-items:center;justify-content:space-around;gap:8px;
+  padding:5px 8px;border-radius:7px;background:var(--bg-socket);border:1px solid var(--line-soft-2)}
+.toggle-cell{display:flex;align-items:center;gap:7px;justify-content:center}
 .toggle-cell .lbl{font:600 8px/1 var(--mono);letter-spacing:.12em;color:var(--txt-dim)}
 .seg{display:flex;background:var(--bg-socket);border:1px solid var(--line-3);
-  border-radius:7px;padding:2.5px;gap:2.5px;margin-bottom:12px}
-.seg button{flex:1;font:600 9px/1 var(--mono);letter-spacing:.06em;color:var(--txt-dim);
-  background:transparent;border:0;border-radius:5px;padding:6.5px 0;cursor:pointer;transition:.15s}
+  border-radius:7px;padding:2.5px;gap:2px;margin-bottom:10px}
+.seg button{flex:1;font:600 8.5px/1 var(--mono);letter-spacing:.03em;color:var(--txt-dim);
+  background:transparent;border:0;border-radius:5px;padding:6px 2px;cursor:pointer;transition:.15s}
 .seg button:hover{color:var(--txt-2)}
 .seg button.active{background:var(--line-3);color:var(--mc)}
 .seg button.active.seg-on{background:var(--mc);color:#141414;
@@ -597,12 +596,9 @@ body.off .brand-mark svg *{stroke:var(--stroke-dim)}
 @media (max-width:1240px){
   .display-row{grid-template-columns:1.3fr 1fr}
   .panel.monitor-panel{grid-column:1/3}
-  .chain-a{grid-template-columns:repeat(2,1fr)}
-  .chain-b{grid-template-columns:1fr 1fr}
   .module.fx{grid-column:1/3}
 }
 @media (max-width:860px){
-  .chain-a,.chain-b{grid-template-columns:1fr}
   .module.fx{grid-column:auto}
   .topbar{flex-wrap:wrap}
   .preset-ctrl{order:3;width:100%;flex-basis:100%}
@@ -1032,12 +1028,13 @@ body.module-dragging .module-grip{cursor:grabbing}
   .mini-canvas{height:32px}
 }
 /* Settings drawer: grouped sections, controls sized to their content. */
-.settings-body{display:flex;flex-direction:column;gap:14px;padding:14px 16px 20px}
-.settings-section{display:flex;flex-direction:column;gap:8px}
-.settings-section h3{margin:0;font:600 8.5px/1 var(--mono);letter-spacing:.16em;color:var(--txt-dim)}
-.settings-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.settings-body{display:flex;flex-direction:column;gap:10px;padding:12px 14px 18px}
+.settings-section{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;
+  background:var(--bg-socket);border:1px solid var(--line-soft-2)}
+.settings-section h3{margin:0 0 2px;font:700 8.5px/1 var(--mono);letter-spacing:.16em;color:var(--txt-dim)}
+.settings-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .settings-label{font:600 9px/1 var(--mono);letter-spacing:.06em;color:var(--txt-dim);
-  min-width:52px;flex:none}
+  min-width:64px;flex:none}
 .settings-row select{background:var(--bg-socket);border:1px solid var(--border);border-radius:8px;
   color:var(--txt-1);font:600 10px/1 var(--mono);padding:7px 8px;outline:none;
   width:auto;min-width:104px;max-width:190px;flex:0 1 auto}
@@ -1413,7 +1410,7 @@ input,textarea,[contenteditable='true']{
 .player-btn:hover{border-color:var(--accent-dim);color:var(--accent)}
 .player-btn.on{background:var(--accent);border-color:var(--accent);color:#141414}
 .player-btn.rec{background:#b3261e;border-color:#b3261e;color:#fff}
-.player-btn.wide{flex:1;min-width:96px;height:36px;font:700 10px/1 var(--grot);letter-spacing:.05em}
+.player-btn.wide{height:32px;min-width:0;font:700 10px/1 var(--grot);letter-spacing:.04em}
 .player-btn.primary{background:var(--accent);border-color:var(--accent);color:#141414}
 .player-btn:disabled{opacity:.45;cursor:not-allowed}
 .player-seek,.player-field input[type='range']{-webkit-appearance:none;appearance:none;
@@ -1449,14 +1446,15 @@ input,textarea,[contenteditable='true']{
   letter-spacing:.08em;color:var(--txt-dim)}
 .player-field span{min-width:56px}
 .player-field em{font-style:normal;color:var(--txt-1);min-width:44px;text-align:right}
-.player-actions{display:flex;gap:7px;padding:8px 16px;flex-wrap:wrap}
+.player-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+  padding:8px 16px 10px;border-bottom:1px solid var(--line-soft-2)}
 .player-search{padding:4px 16px 8px}
 .player-search input{width:100%;background:var(--bg-socket);border:1px solid var(--border);
   border-radius:9px;color:var(--txt-1);font:500 12px/1 var(--grot);padding:10px 12px;outline:none}
 .player-search input:focus{border-color:var(--accent-dim)}
 /* Layer strip: one row per layer, plus a mode switch between arranging the
    layer and editing single notes. */
-.layer-tools{display:flex;align-items:center;gap:8px;padding:8px 16px 0}
+.layer-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 16px 0}
 .layer-mode{height:24px;padding:0 10px;border-radius:7px;border:1px solid var(--border);
   background:var(--bg-inset);color:var(--txt-dim);font:700 10px/1 var(--grot);cursor:pointer}
 .layer-mode:hover{border-color:var(--border-hi);color:var(--txt-1)}
@@ -1685,8 +1683,8 @@ input,textarea,[contenteditable='true']{
 .flow-params-close:hover{color:var(--accent);border-color:var(--accent-dim)}
 /* Inside the card the module keeps its normal frame, just narrower. */
 .flow-params .module{min-width:0}
-.flow-params .knob{min-width:52px;flex:0 1 auto}
-.flow-params .knob-row{gap:6px;justify-content:flex-start}
+.flow-params .knob{min-width:58px;flex:0 0 58px}
+.flow-params .knob-row{gap:8px 6px;justify-content:center}
 .flow-params .matrix-list{gap:6px}
 .fp-simple-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 .fp-dot{width:8px;height:8px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}
@@ -1919,9 +1917,10 @@ input,textarea,[contenteditable='true']{
 .roll-head .d-close{margin-left:auto}
 
 /* ---- toolbar ------------------------------------------------------------ */
-.roll-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  padding:9px 12px;border-bottom:1px solid var(--line-soft);background:var(--sheen-soft)}
-.roll-group{display:flex;align-items:center;gap:5px}
+.roll-tools{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;
+  padding:8px 12px;border-bottom:1px solid var(--line-soft);background:var(--sheen-soft)}
+.roll-group{display:flex;align-items:center;gap:4px;padding:3px;border-radius:10px;
+  background:var(--bg-socket);border:1px solid var(--line-soft-2)}
 .roll-gap{flex:1}
 .roll-btn{min-height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--border);
   background:var(--bg-inset);color:var(--txt-2);font:600 10.5px/1 var(--grot);cursor:pointer;

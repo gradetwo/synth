@@ -205,14 +205,15 @@ function FilterModule() {
           {/* Only the continuous multimode reads a morph position; on the other
               six types the knob would do nothing, so it is not shown. */}
           {type === 'sem' ? <Knob spec={SPEC_BY_ID[Param.FILTER_MORPH]} /> : null}
-          <div className="toggle-cell">
-            <span className="lbl">KBD</span>
-            <ParamLed id={Param.FILTER_KBD} label={t('module.kbdTrack')} />
-          </div>
-          {/* P6.5: 2x oversampling of the saturating filter path. */}
-          <div className="toggle-cell">
-            <span className="lbl">2×</span>
-            <ParamLed id={Param.OVERSAMPLE} label={t('filter.oversample')} />
+          <div className="filter-toggles">
+            <div className="toggle-cell">
+              <span className="lbl">KBD</span>
+              <ParamLed id={Param.FILTER_KBD} label={t('module.kbdTrack')} />
+            </div>
+            <div className="toggle-cell">
+              <span className="lbl">2×</span>
+              <ParamLed id={Param.OVERSAMPLE} label={t('filter.oversample')} />
+            </div>
           </div>
         </div>
       </div>
