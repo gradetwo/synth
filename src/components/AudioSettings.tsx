@@ -139,6 +139,7 @@ export function AudioSettings({ open, onClose }: { open: boolean; onClose: () =>
 
         <div className="guide-body">
           <article className="audio-body" key={String(open)}>
+            <div className="audio-stats">
             <Row
               label={t('audio.engine')}
               value={
@@ -168,6 +169,7 @@ export function AudioSettings({ open, onClose }: { open: boolean; onClose: () =>
               value={<span ref={loadRef} className="audio-load">—</span>}
               hint={t('audio.loadHint')}
             />
+            </div>
 
             <div className="audio-cc">
               <span className="audio-label">{t('midi.outTitle')}</span>

@@ -384,6 +384,9 @@ export function SettingsDrawer({
                     </button>
                   ))}
                 </div>
+              </div>
+              <div className="settings-row" data-setting="display">
+                <span className="settings-label">{t('drawer.contrast')}</span>
                 <button
                   type="button"
                   className="roll-btn"
