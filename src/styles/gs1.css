@@ -1292,13 +1292,7 @@ body.module-dragging .module-grip{cursor:grabbing}
 :root[data-theme='light'] .flow-canvas-wrap{
   background:radial-gradient(120% 90% at 18% 0%,var(--bg-canvas-2),var(--bg-canvas) 72%)}
 :root[data-theme='light'] .flow-node{box-shadow:0 6px 16px var(--shadow-1)}
-:root[data-theme='light'] .wkey{color:var(--key-label);
-  background:linear-gradient(180deg,#fff 0%,#f4f6fa 80%,#e6eaf2 100%);
-  border-color:#c3cad8;box-shadow:inset 0 -4px 7px rgba(24,32,52,.06)}
-:root[data-theme='light'] .wkey.down{background:linear-gradient(180deg,#f2f5fa,#dde3ee);
-  box-shadow:inset 0 4px 9px rgba(24,32,52,.14);transform:translateY(2px)}
 :root[data-theme='light'] .bkey{border-color:#11151d}
-:root[data-theme='light'] .roll-note{box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 1px 3px var(--shadow-1)}
 /* High-contrast light: strong ink on paper. */
 :root[data-theme='light'] body.contrast{
   --bg-deep:#fff; --bg-panel:#fff; --bg-module:#fff;
@@ -1986,7 +1980,7 @@ input,textarea,[contenteditable='true']{
    off the bottom of the panel. */
 .roll-select{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;overflow-x:auto;
   padding:7px 12px;border-bottom:1px solid var(--line-soft);
-  background:linear-gradient(90deg,rgba(255,199,106,.10),rgba(255,199,106,.03))}
+  background:linear-gradient(90deg,var(--accent-tint),transparent)}
 .roll-select::-webkit-scrollbar{height:0}
 .roll-select .roll-group{flex:none}
 .roll-select .roll-btn.sel{flex:none}
@@ -1995,7 +1989,8 @@ input,textarea,[contenteditable='true']{
 
 /* ---- selected-note inspector -------------------------------------------- */
 .roll-inspector{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:none;
-  padding:7px 12px;border-bottom:1px solid var(--line-soft);background:rgba(255,199,106,.05)}
+  padding:7px 12px;border-bottom:1px solid var(--line-soft);
+  background:color-mix(in srgb,var(--accent-tint) 60%,transparent)}
 .ri-pitch{font:800 13px/1 var(--mono);color:var(--accent);min-width:34px}
 .roll-inspector .roll-field input[type='number']{width:60px}
 .roll-inspector .roll-field.vel input[type='range']{width:90px}
@@ -2003,7 +1998,7 @@ input,textarea,[contenteditable='true']{
 
 /* Phones in landscape are wider than 620px, so the width query above misses
    them: keep the toolbar a single scrollable row on every phone. */
-.app[data-device='phone'] .roll-tools{flex-wrap:nowrap;overflow-x:auto;gap:6px;
+.app[data-device='phone'] .roll-tools{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding-right:28px;
   -webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 22px),transparent);
   mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 22px),transparent)}
 .app[data-device='phone'] .roll-tools::-webkit-scrollbar{height:0}
@@ -2040,7 +2035,7 @@ input,textarea,[contenteditable='true']{
     border-radius:0;border-left:none;border-right:none;
     padding-top:env(safe-area-inset-top)}
   .roll.open{transform:none}
-  .roll-tools{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:8px 10px;
+  .roll-tools{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:8px 28px 8px 10px;
     -webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 22px),transparent);
     mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 22px),transparent)}
   .roll-tools::-webkit-scrollbar{height:0}
@@ -2063,11 +2058,12 @@ input,textarea,[contenteditable='true']{
 .d-theme-btn.on{background:var(--accent-tint);border-color:var(--accent-dim);color:var(--accent)}
 
 /* Light theme: give the white keys and note blocks a touch more definition. */
-:root[data-theme='light'] .wkey{
+:root[data-theme='light'] .wkey{color:var(--key-label);
   background:linear-gradient(180deg,#ffffff 0%,#eef1f7 78%,#d8dde8 100%);
   border-color:#a8b0c2;
   box-shadow:inset 0 -5px 8px rgba(24,32,52,.10),0 1px 2px rgba(24,32,52,.12)}
-:root[data-theme='light'] .wkey.down{background:linear-gradient(180deg,#e8ecf5,#c9d0de)}
+:root[data-theme='light'] .wkey.down{background:linear-gradient(180deg,#e8ecf5,#c9d0de);
+  box-shadow:inset 0 4px 9px rgba(24,32,52,.14);transform:translateY(2px)}
 :root[data-theme='light'] .roll-note{box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 1px 2px rgba(24,32,52,.25)}
 :root[data-theme='light'] .vu-track{background:var(--bg-inset)}
 :root[data-theme='light'] .seg button{color:var(--txt-2)}
@@ -2111,7 +2107,7 @@ input,textarea,[contenteditable='true']{
   .app[data-device='phone'] .roll-head .d-close{width:32px;height:32px}
   .app[data-device='phone'] .roll-tools{
     padding-left:max(10px,calc(env(safe-area-inset-left) + 8px));
-    padding-right:max(10px,calc(env(safe-area-inset-right) + 8px))}
+    padding-right:max(28px,calc(env(safe-area-inset-right) + 22px))}
   .app[data-device='phone'] .roll-kbd{
     padding-left:max(10px,calc(env(safe-area-inset-left) + 8px));
     padding-right:max(10px,calc(env(safe-area-inset-right) + 8px))}
@@ -2153,7 +2149,7 @@ input,textarea,[contenteditable='true']{
 /* Changelog: the guide shell without the section nav, one release per block.
    The version this build reports is tinted so "what's new" is obvious. */
 .guide.changelog{width:min(680px,94vw)}
-.changelog .guide-body{grid-template-columns:1fr}
+.changelog .guide-body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr)}
 .changelog-list{overflow-y:auto;padding:18px 22px 40px}
 .changelog-list::-webkit-scrollbar{width:9px}
 .changelog-list::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:5px}
@@ -2176,7 +2172,8 @@ input,textarea,[contenteditable='true']{
 
 /* Audio settings: compact diagnostic grid + card sections. */
 .guide.audio-settings{width:min(580px,94vw)}
-.audio-settings .guide-body{grid-template-columns:1fr}
+.audio-settings .guide-body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr)}
+@media (max-width:720px){.guide.changelog,.guide.audio-settings{width:100vw}}
 .audio-body{overflow-y:auto;padding:16px 20px 32px;display:flex;flex-direction:column;gap:10px}
 .audio-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .audio-row{display:flex;flex-direction:column;gap:4px;padding:9px 11px;
