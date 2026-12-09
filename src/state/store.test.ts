@@ -26,6 +26,25 @@ describe('synth store', () => {
     expect(store.getParam(Param.FILTER_CUTOFF)).toBe(1234);
   });
 
+  it('persists a live slider step at once, and flushes a deferred one on blur', async () => {
+    const store = new SynthStore();
+    if (store.activeInstance === 2) store.setActiveInstance(1);
+    await store.applyPresetById('init');
+    const read = () =>
+      (unwrap(JSON.parse(localStorage.getItem('gs1:state:v1')!) as unknown) as {
+        data: { params: Record<number, number> };
+      }).data.params[Param.FILTER_CUTOFF];
+    // Leading edge: a lone live step is durable before any timer runs, so a
+    // fresh tab cannot boot from the stale document.
+    store.setParam(Param.FILTER_CUTOFF, 2222, { live: true });
+    expect(read()).toBe(2222);
+    // A second step inside the window defers, but losing focus flushes it.
+    store.setParam(Param.FILTER_CUTOFF, 3333, { live: true });
+    expect(read()).toBe(2222);
+    window.dispatchEvent(new Event('blur'));
+    expect(read()).toBe(3333);
+  });
+
   it('persists every commit, and skips the write when the bytes have not changed', async () => {
     // A dedicated store instance so the write counts below measure *this*
     // test's commits. The module-level `store` shares one jsdom localStorage

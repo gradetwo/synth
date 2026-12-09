@@ -224,15 +224,21 @@ test.describe('iPad portrait', () => {
 test.describe('iPad landscape', () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
-  test('inline actions with the preset on its own row, three module columns', async ({ page }) => {
+  test('overflow actions with the preset on its own row, three module columns', async ({ page }) => {
     await boot(page, true);
     const m = await metrics(page);
     expect(m.compactTop).toBe(false);
     expect(m.moduleCols).toBe(3);
     expect(m.compactDisplay).toBe(true);
 
-    // Inline action row: no overflow menu, and the preset row is full width.
-    await expect(page.locator('.top-more')).toHaveCount(0);
+    // Landscape tablets share the desktop overflow menu (unified topbar),
+    // and the preset row is full width.
+    await expect(page.locator('.top-actions .top-more')).toHaveCount(1);
+    await page.locator('.top-more .tbtn').click();
+    await expect(page.locator('.top-menu')).toBeVisible();
+    await expect(page.locator('.top-menu .tbtn', { hasText: '保存' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.top-menu')).toHaveCount(0);
     const rows = await page.evaluate(() => {
       const r = (sel: string) => {
         const b = (document.querySelector(sel) as HTMLElement).getBoundingClientRect();

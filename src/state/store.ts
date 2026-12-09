@@ -303,6 +303,7 @@ export class SynthStore {
   private listeners = new Set<() => void>();
   private paramListeners = new Map<number, Set<() => void>>();
   private persistTimer: number | undefined;
+  private lastLivePersistAt = 0;
   private lastState: SynthState | null = null;
   private lastLayout: LayoutState | null = null;
   private lastPresetKey = '';
@@ -360,6 +361,18 @@ export class SynthStore {
     // Entry zero is the state the session started from, so the very first
     // action is undoable.
     this.recordHistory();
+    // A deferred live-drag write must land before this page stops being the
+    // one the user is looking at: a fresh tab opened within the defer window
+    // would otherwise boot from the stale document and then overwrite the
+    // newer value with it. Hiding, blurring or unloading flushes first.
+    if (typeof window !== 'undefined') {
+      const flush = () => this.flushPersist();
+      window.addEventListener('pagehide', flush);
+      window.addEventListener('blur', flush);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flush();
+      });
+    }
   }
 
   private buildSnapshot(): Snapshot {
@@ -449,11 +462,21 @@ export class SynthStore {
       this.persistNow();
       return;
     }
+    // Leading edge too: the first live change after a quiet spell writes at
+    // once, so a single slider step is durable immediately; a drag's later
+    // moves coalesce into one trailing write per window.
+    const wait = 180 - (Date.now() - this.lastLivePersistAt);
+    if (wait <= 0) {
+      this.lastLivePersistAt = Date.now();
+      this.persistNow();
+      return;
+    }
     if (this.persistTimer !== undefined) window.clearTimeout(this.persistTimer);
     this.persistTimer = window.setTimeout(() => {
       this.persistTimer = undefined;
+      this.lastLivePersistAt = Date.now();
       this.persistNow();
-    }, 180);
+    }, wait);
   }
 
   private commit(changedParams?: Iterable<number>, live = false): boolean {
