@@ -48,14 +48,6 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
           26px
           max(18px,env(safe-area-inset-left))}
 
-.notice{display:flex;align-items:center;gap:10px;justify-content:center;
-  padding:7px 14px;font:500 11px/1 var(--grot);color:var(--txt-2);
-  border-bottom:1px dashed var(--line-soft);letter-spacing:.04em}
-.notice b{color:var(--accent);font-weight:600}
-.notice .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);
-  box-shadow:0 0 8px var(--accent);animation:blink 2.4s infinite}
-@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
-
 /* ── 顶栏 ── */
 .topbar{display:flex;align-items:center;gap:18px;padding:12px 4px 14px;
   border-bottom:1px solid var(--line-soft);position:relative}
@@ -576,8 +568,9 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
   font:500 9.5px/1 var(--mono);color:var(--txt-dim)}
 
 .toast{position:fixed;left:50%;top:64px;transform:translate(-50%,-12px);z-index:90;opacity:0;
+  max-width:calc(100vw - 24px);text-align:center;
   background:var(--bg-pop);border:1px solid var(--border-hi);border-radius:10px;
-  padding:12px 18px;font:600 12px/1 var(--grot);color:var(--txt-1);
+  padding:11px 16px;font:600 12px/1.4 var(--grot);color:var(--txt-1);
   box-shadow:0 12px 34px var(--shadow-2);transition:.25s;pointer-events:none}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast b{color:var(--accent)}
@@ -793,7 +786,6 @@ button{touch-action:manipulation}
               max(10px,env(safe-area-inset-right))
               calc(20px + env(safe-area-inset-bottom))
               max(10px,env(safe-area-inset-left))}
-  .notice{font-size:10px;padding:6px 8px;text-align:center}
   /* Wrap, so the view switch can take its own row when the rest does not fit
      (see `.view-row`): squeezing everything into one line is what clipped the
      left buttons and truncated the patch name. */
@@ -976,9 +968,9 @@ body.module-dragging .module-grip{cursor:grabbing}
                     calc(8px + env(safe-area-inset-bottom))
                     max(8px,env(safe-area-inset-left))}
   .kbd-dock .wheels{display:none}
-  .kbd-dock.touch .kbd-dock-inner{grid-template-columns:1fr auto;row-gap:4px}
-  .kbd-dock.touch .kbd-dock-inner>.keyboard-wrap{grid-column:1;grid-row:1}
-  .kbd-dock.touch .kbd-dock-inner>.dock-hide{grid-column:2;grid-row:1}
+  .kbd-dock .kbd-dock-inner{grid-template-columns:1fr auto;row-gap:4px}
+  .kbd-dock .kbd-dock-inner>.keyboard-wrap{grid-column:1;grid-row:1}
+  .kbd-dock .kbd-dock-inner>.dock-hide{grid-column:2;grid-row:1}
   .kbd-dock.touch .kbd-tips{display:none}
   .kbd-dock.touch .kbd-hint{display:block;grid-column:1/-1;grid-row:2;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1055,7 +1047,7 @@ body.module-dragging .module-grip{cursor:grabbing}
 .preset-name,.preset-tag,.settings-label,.settings-section h3,
 .module-head .title,.module-head .sub,.nd-label,.nd-sub,.knob-label,.knob-value,
 .chip,.pcard-name,.pcard-meta,.fx-title,.badge,.d-title,.player-title,.d-theme-btn,
-.wt-name,.start-name,.start-sub,.row-label,.audio-row .lbl{
+.wt-name,.start-name,.start-sub,.audio-row .lbl{
   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .settings-row>*,.d-foot-actions>*,.topbar>*,.fx-grid>*,.player-actions>*{
   min-width:0}
@@ -1254,7 +1246,6 @@ body.module-dragging .module-grip{cursor:grabbing}
 :root[data-theme='light'] .seg button.active.seg-on,
 :root[data-theme='light'] .guide-mark,
 :root[data-theme='light'] .guide-step-n,
-:root[data-theme='light'] .notice .dot,
 :root[data-theme='light'] .ab-slot.on.filled::after{
   background:var(--accent-tint); color:var(--accent-ink);
   border-color:var(--accent-fill-line); box-shadow:none}
@@ -1265,7 +1256,6 @@ body.module-dragging .module-grip{cursor:grabbing}
 :root[data-theme='light'] .dock-show,
 :root[data-theme='light'] .tbtn.primary{box-shadow:0 1px 2px var(--shadow-1)}
 /* Solid amber marks (dots, meter fills, slider thumbs) stay saturated. */
-:root[data-theme='light'] .notice .dot,
 :root[data-theme='light'] .guide-mark,
 :root[data-theme='light'] .guide-step-n,
 :root[data-theme='light'] .release-badge,
@@ -1744,7 +1734,6 @@ input,textarea,[contenteditable='true']{
   border:1px solid var(--border);background:var(--bg-inset);color:var(--txt-2);
   display:grid;place-items:center;cursor:pointer}
 .display-toggle:hover{color:var(--accent);border-color:var(--accent-dim)}
-.display-toggle.in-head{width:26px;height:26px;margin-left:auto;border-radius:7px}
 
 /* Tablet: a touch more breathing room, still one bar. */
 @media (min-width:621px) and (max-width:1099px){
@@ -1802,7 +1791,7 @@ input,textarea,[contenteditable='true']{
   .display-row{grid-template-columns:1.15fr 1fr 0.95fr}
   .panel.monitor-panel{grid-column:auto}
   .monitor-body{height:132px;grid-template-columns:1fr auto;grid-template-rows:auto 1fr;gap:8px 10px}
-  .monitor-body .lfo-mon{grid-column:1/-1}
+  .monitor-body .lfo-mon{grid-column:1/-1;flex-direction:row;gap:8px}
 }
 
 /* ---- phone chrome: denser, nothing wasted -------------------------------- */
