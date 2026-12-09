@@ -32,7 +32,7 @@ export interface Release {
 export const REPO_URL = 'https://github.com/gradetwo/synth';
 
 export const CHANGELOG_HEAD: Release = {
-  version: '2.10.11',
+  version: '2.1.11',
   date: '2026-12-09',
   kind: 'fix',
   items: [
