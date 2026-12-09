@@ -1246,14 +1246,11 @@ body.module-dragging .module-grip{cursor:grabbing}
 :root[data-theme='light'] .roll-btn.primary,
 :root[data-theme='light'] .vel-btn.on,
 :root[data-theme='light'] .demo-btn.running,
-:root[data-theme='light'] .update-banner button,
+:root[data-theme='light'] .update-banner .update-go,
 :root[data-theme='light'] .start-btn,
 :root[data-theme='light'] .start-retry,
 :root[data-theme='light'] .dock-show,
-:root[data-theme='light'] .seg button.active.seg-on,
-:root[data-theme='light'] .guide-mark,
-:root[data-theme='light'] .guide-step-n,
-:root[data-theme='light'] .ab-slot.on.filled::after{
+:root[data-theme='light'] .seg button.active.seg-on{
   background:var(--accent-tint); color:var(--accent-ink);
   border-color:var(--accent-fill-line); box-shadow:none}
 :root[data-theme='light'] .tbtn.primary,
@@ -1270,8 +1267,6 @@ body.module-dragging .module-grip{cursor:grabbing}
   background:var(--accent); color:#fff; border-color:var(--accent)}
 :root[data-theme='light'] .note-display.chord .nd-label{color:#fff}
 :root[data-theme='light'] .note-display.chord .nd-val{text-shadow:none}
-/* Active *view* toggles sit next to each other all day: keep them tonal. */
-:root[data-theme='light'] .vt-btn.on{background:var(--accent-tint); color:var(--accent-ink)}
 
 /* The module frame and panels get a soft daylight shadow instead of a glow. */
 :root[data-theme='light'] .module,
@@ -1722,7 +1717,6 @@ input,textarea,[contenteditable='true']{
 .topbar.compact .brand{gap:8px}
 .topbar.compact .preset-ctrl{order:1;flex:1;min-width:0}
 .topbar.compact .top-actions{order:2;width:auto}
-.topbar.compact .view-toggle{order:9;margin-left:0;width:100%}
 .top-more{position:relative}
 .top-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:45;min-width:196px;
   max-height:calc(100vh - 80px);overflow-y:auto;
@@ -1840,7 +1834,7 @@ input,textarea,[contenteditable='true']{
 /* Landscape phones: the view toggle joins the top row instead of spending a
    whole row on itself, so both node rows fit on one screen. */
 @media (max-width:900px) and (orientation:landscape){
-  .topbar.compact .view-toggle{order:3;width:auto;margin-left:auto}
+  .topbar.compact .view-row{order:3;flex-basis:auto;width:auto;margin:0 0 0 auto}
   .vt-btn{padding:0 12px}
 }
 
@@ -1859,7 +1853,7 @@ input,textarea,[contenteditable='true']{
 .app[data-device='tablet'] .topbar.compact{flex-wrap:wrap}
 .app[data-device='tablet'] .topbar.compact .brand{flex:1;min-width:0}
 .app[data-device='tablet'] .topbar.compact .top-actions{order:2}
-.app[data-device='tablet'] .topbar.compact .view-toggle{order:1;width:auto;margin-left:0}
+.app[data-device='tablet'] .topbar.compact .view-row{order:1;flex-basis:auto;width:auto;margin-top:0}
 .app[data-device='tablet'] .topbar.compact .view-toggle .vt-btn{padding:0 14px}
 .app[data-device='tablet'] .topbar.compact .preset-ctrl{order:3;flex-basis:100%;width:100%}
 
