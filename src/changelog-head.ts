@@ -32,13 +32,13 @@ export interface Release {
 export const REPO_URL = 'https://github.com/gradetwo/synth';
 
 export const CHANGELOG_HEAD: Release = {
-  version: '2.1.10',
-  date: '2026-12-08',
+  version: '2.10.11',
+  date: '2026-12-09',
   kind: 'fix',
   items: [
     [
-      '**更快，也修好了启动时按住的键没声音。** DSP 核心与界面做了多轮性能优化（波表、滤波、混响、LFO 与播放头/选区渲染），同样的工程占用更少 CPU。引擎启动期间按住的键现在会在核心就绪后发声，不再需要松开重按；手机钢琴卷帘拖音符右边缘改长度更容易抓准。',
-      '**Faster, and a key held through startup now sounds.** The DSP core and the interface went through several performance passes (wavetables, filters, reverb, LFO, playhead/selection rendering), so the same project costs less CPU. A key pressed while the engine is still starting now sounds once the core is ready instead of needing a re-press, and dragging a note\'s right edge in the phone piano roll is easier to grab.',
+      '**界面在平板与手机上更顺手了。** 横屏平板顶栏溢出统一收进菜单，竖屏平板与横屏手机的视图行顺序、浅色主题更新按钮、混响 IR 行、滤波与 LFO 间距、播放器与钢琴卷帘等一轮布局问题逐项修好；效果图拖拽与实时滑杆改本地状态，键盘弯音/调制轮改引用驱动，拖动更跟手。',
+      '**The interface behaves better on tablets and phones.** Landscape-tablet topbar overflow now folds into one menu, and a round of layout fixes covers portrait-tablet and landscape-phone view rows, the light-theme update button, reverb IR rows, filter and LFO spacing, the player and the piano roll. Effect-graph dragging and live sliders use local state, and the keyboard pitch/mod wheels are ref-driven, so dragging tracks the pointer more closely.',
     ],
   ],
 };
