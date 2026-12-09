@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useRef, useState, useSyncExternalStore } from 'react';
 import { store } from '@/state/store';
 import { fxGraphOpen } from '@/state/overlays';
 import { useLang, useParam, useRoutes } from '@/hooks/useSynth';
@@ -32,7 +32,6 @@ import {
   parallelId,
   type FxKind,
   type ParamId,
-  type ParamSpec,
   type Wave,
   intToWave,
 } from '@/audio/params';
@@ -42,8 +41,8 @@ import { Knob, Led, ParamLed, Segment, WaveSelect } from '@/components/controls'
 import { FilterCurve, LfoRateLabel, MiniWave } from '@/components/canvas';
 import { AdsrEditor } from '@/components/AdsrEditor';
 import { ModuleShell } from '@/components/Module';
-import { UserWavePicker } from '@/components/UserWavePicker';
-import { UserSamplePicker } from '@/components/UserSamplePicker';
+const UserWavePicker = lazy(() => import('@/components/UserWavePicker').then((m) => ({ default: m.UserWavePicker })));
+const UserSamplePicker = lazy(() => import('@/components/UserSamplePicker').then((m) => ({ default: m.UserSamplePicker })));
 import { t } from '@/i18n';
 
 function ParamWaveSelect({ id, waves }: { id: number; waves: Wave[] }) {
@@ -82,46 +81,44 @@ function ParamSegment({
 
 // --------------------------------------------------------------------- OSC
 
+const OSC_IDS = [
+  [
+    Param.OSC1_WAVE,
+    [Param.OSC1_PITCH, Param.OSC1_DETUNE, Param.OSC1_LEVEL, Param.OSC1_PW, Param.OSC1_PAN, Param.OSC1_UNISON, Param.OSC1_SPREAD],
+    Param.OSC1_SUB,
+    Param.OSC1_SUB_LEVEL,
+  ],
+  [
+    Param.OSC2_WAVE,
+    [Param.OSC2_PITCH, Param.OSC2_DETUNE, Param.OSC2_LEVEL, Param.OSC2_PW, Param.OSC2_PAN, Param.OSC2_UNISON, Param.OSC2_SPREAD],
+    Param.OSC2_SUB,
+    Param.OSC2_SUB_LEVEL,
+  ],
+] as const;
+
 function OscModule({ which }: { which: 1 | 2 }) {
   const color = which === 1 ? '#4da3ff' : '#35d0c5';
   const lang = useLang();
-  const pitch = SPEC_BY_ID[which === 1 ? Param.OSC1_PITCH : Param.OSC2_PITCH];
-  const detune = SPEC_BY_ID[which === 1 ? Param.OSC1_DETUNE : Param.OSC2_DETUNE];
-  const level = SPEC_BY_ID[which === 1 ? Param.OSC1_LEVEL : Param.OSC2_LEVEL];
-  const pw = SPEC_BY_ID[which === 1 ? Param.OSC1_PW : Param.OSC2_PW];
-  const pan = SPEC_BY_ID[which === 1 ? Param.OSC1_PAN : Param.OSC2_PAN];
-  const unison = SPEC_BY_ID[which === 1 ? Param.OSC1_UNISON : Param.OSC2_UNISON];
-  const spread = SPEC_BY_ID[which === 1 ? Param.OSC1_SPREAD : Param.OSC2_SPREAD];
-  // With the wavetable wave the PW knob picks the harmonic table, so say which
-  // one it is rather than leaving the player to discover it.
-  const wave = intToWave(useParam(which === 1 ? Param.OSC1_WAVE : Param.OSC2_WAVE));
-  // OSC 2 shapes OSC 1: its phase (FM, P6.1) and its amplitude (RING). They live
-  // on OSC 1's module because that is the oscillator being shaped, and they do
-  // nothing without OSC 2, which the hint under them says.
-  const fm = SPEC_BY_ID[Param.OSC_FM];
-  const ring = SPEC_BY_ID[Param.OSC_RING];
+  const [waveId, mainIds, subId, subLevelId] = OSC_IDS[which - 1];
+  const wave = intToWave(useParam(waveId));
+  const pwId = mainIds[3];
+  const pwValue = useParam(pwId);
+  const sub = SPEC_BY_ID[subId];
   const sync = SPEC_BY_ID[Param.OSC1_SYNC];
-  const noise = SPEC_BY_ID[Param.NOISE_MIX];
-  const sub = SPEC_BY_ID[which === 1 ? Param.OSC1_SUB : Param.OSC2_SUB];
-  const subLevel = SPEC_BY_ID[which === 1 ? Param.OSC1_SUB_LEVEL : Param.OSC2_SUB_LEVEL];
-  const pwValue = useParam(pw.id);
-  const pwSpec =
-    wave === 'wavetable'
-      ? { ...pw, label: `WT ${wavetableName(wavetableValueToRecipe(pwValue), lang)}` }
-      : pw;
   return (
     <ModuleShell id={which === 1 ? 'osc1' : 'osc2'}>
-      <ParamWaveSelect id={which === 1 ? Param.OSC1_WAVE : Param.OSC2_WAVE} waves={WAVES} />
+      <ParamWaveSelect id={waveId} waves={WAVES} />
       <div className="knob-row">
-        <Knob spec={pitch} />
-        <Knob spec={detune} />
-        <Knob spec={level} />
-        <Knob spec={pwSpec} />
-        <Knob spec={pan} />
-        <Knob spec={unison} />
-        <Knob spec={spread} />
+        {mainIds.map((id) => {
+          const base = SPEC_BY_ID[id];
+          const spec =
+            id === pwId && wave === 'wavetable'
+              ? { ...base, label: `WT ${wavetableName(wavetableValueToRecipe(pwValue), lang)}` }
+              : base;
+          return <Knob key={id} spec={spec} />;
+        })}
       </div>
-      <div className="knob-row">
+      <div className="knob-row sub-row">
         <ParamSegment
           id={sub.id}
           label={sub.label}
@@ -131,13 +128,13 @@ function OscModule({ which }: { which: 1 | 2 }) {
             { label: '-2', value: 2, title: t('module.subTwo') },
           ]}
         />
-        <Knob spec={subLevel} />
+        <Knob spec={SPEC_BY_ID[subLevelId]} />
       </div>
       {which === 1 ? (
         <>
-          <div className="knob-row">
-            <Knob spec={fm} />
-            <Knob spec={ring} />
+          <div className="knob-row sub-row">
+            <Knob spec={SPEC_BY_ID[Param.OSC_FM]} />
+            <Knob spec={SPEC_BY_ID[Param.OSC_RING]} />
             <ParamSegment
               id={sync.id}
               label={sync.label}
@@ -146,13 +143,16 @@ function OscModule({ which }: { which: 1 | 2 }) {
                 { label: 'ON', value: 1, title: t('module.syncOn') },
               ]}
             />
-            <Knob spec={noise} />
+            <Knob spec={SPEC_BY_ID[Param.NOISE_MIX]} />
           </div>
           <div className="mini-label">{t('module.oscShaping')}</div>
         </>
       ) : null}
-      {wave === 'wavetable' && <UserWavePicker which={which} />}
-      {wave === 'sample' && <UserSamplePicker which={which} />}
+      {(wave === 'wavetable' || wave === 'sample') && (
+        <Suspense fallback={null}>
+          {wave === 'wavetable' ? <UserWavePicker which={which} /> : <UserSamplePicker which={which} />}
+        </Suspense>
+      )}
       <MiniWave which={which} color={color} />
       <div className="mini-label">WAVE PREVIEW</div>
     </ModuleShell>
@@ -161,29 +161,31 @@ function OscModule({ which }: { which: 1 | 2 }) {
 
 // ------------------------------------------------------------------ FILTER
 
+const FILTER_TYPES = [
+  ['LP', 'lp'],
+  ['HP', 'hp'],
+  ['BP', 'bp'],
+  ['NT', 'nt'],
+  ['CMB', 'comb'],
+  ['FRM', 'formant'],
+  ['SEM', 'sem'],
+] as const;
+
 function FilterModule() {
   const type = intToFilter(useParam(Param.FILTER_TYPE));
-  // The second stage is off unless the player asks for it: a knob that changes
-  // nothing is worse than no knob, and an old patch must not see it at all.
   const routing = useParam(Param.FILTER_ROUTING);
   const type2 = intToFilter(useParam(Param.FILTER2_TYPE));
   const second = routing > 0.5;
   const parallel = routing > 1.5;
+  const filterOpts = (list: readonly (readonly [string, Parameters<typeof filterToInt>[0]])[]) =>
+    list.map(([label, key]) => ({ label, value: filterToInt(key), title: t(`filter.${key}`) }));
   return (
     <ModuleShell id="filter">
       <ParamSegment
         id={Param.FILTER_TYPE}
         colorful
         label={t('module.filterType')}
-        options={[
-          { label: 'LP', value: filterToInt('lp'), title: t('filter.lp') },
-          { label: 'HP', value: filterToInt('hp'), title: t('filter.hp') },
-          { label: 'BP', value: filterToInt('bp'), title: t('filter.bp') },
-          { label: 'NT', value: filterToInt('nt'), title: t('filter.nt') },
-          { label: 'CMB', value: filterToInt('comb'), title: t('filter.comb') },
-          { label: 'FRM', value: filterToInt('formant'), title: t('filter.formant') },
-          { label: 'SEM', value: filterToInt('sem'), title: t('filter.sem') },
-        ]}
+        options={filterOpts(FILTER_TYPES)}
       />
       <ParamSegment
         id={Param.FILTER_ROUTING}
@@ -220,15 +222,7 @@ function FilterModule() {
             id={Param.FILTER2_TYPE}
             colorful
             label={t('module.filterType')}
-            options={[
-              { label: 'LP', value: filterToInt('lp'), title: t('filter.lp') },
-              { label: 'HP', value: filterToInt('hp'), title: t('filter.hp') },
-              { label: 'BP', value: filterToInt('bp'), title: t('filter.bp') },
-              { label: 'NT', value: filterToInt('nt'), title: t('filter.nt') },
-              // Comb and formant live in Rust for the first stage; the second
-              // stage is one SVF, so it offers the five modes it can render.
-              { label: 'SEM', value: filterToInt('sem'), title: t('filter.sem') },
-            ]}
+            options={filterOpts(FILTER_TYPES.filter(([, k]) => k !== 'comb' && k !== 'formant'))}
           />
           <div className="filter-grid">
             <Knob spec={SPEC_BY_ID[Param.FILTER2_CUTOFF]} big />
@@ -283,55 +277,57 @@ function EnvModule() {
 
 // --------------------------------------------------------------------- LFO
 
-function LfoModule() {
+const LFO_TARGET_OPTS = LFO_TARGETS.map((name, i) => ({ label: name.toUpperCase(), value: i }));
+
+const LFO_IDS = [
+  [Param.LFO_WAVE, Param.LFO_RATE, Param.LFO_DEPTH, Param.LFO_TARGET, Param.LFO_RETRIG, Param.LFO_ONESHOT, 'lfo'],
+  [Param.LFO2_WAVE, Param.LFO2_RATE, Param.LFO2_DEPTH, Param.LFO2_TARGET, Param.LFO2_RETRIG, Param.LFO2_ONESHOT, 'lfo2'],
+] as const;
+
+function LfoBank({ which }: { which: 1 | 2 }) {
+  const [wave, rate, depth, target, retrig, oneshot, pfx] = LFO_IDS[which - 1];
   return (
-    <ModuleShell id="lfo">
-      <ParamWaveSelect id={Param.LFO_WAVE} waves={LFO_WAVES} />
+    <>
+      <ParamWaveSelect id={wave} waves={LFO_WAVES} />
       <div className="knob-row">
-        <Knob spec={SPEC_BY_ID[Param.LFO_RATE]} />
-        <Knob spec={SPEC_BY_ID[Param.LFO_DEPTH]} />
+        <Knob spec={SPEC_BY_ID[rate]} />
+        <Knob spec={SPEC_BY_ID[depth]} />
       </div>
-      <ParamSegment
-        id={Param.LFO_TARGET}
-        label={t('module.lfoTarget')}
-        options={LFO_TARGETS.map((t, i) => ({ label: t.toUpperCase(), value: i }))}
-      />
-      <div className="lfo-foot">
-        <MiniWave which={1} color="#fb923c" lfo />
-        <ParamLed id={Param.LFO_SYNC} label={t('module.lfoSync')} />
-        <span className="hint">SYNC</span>
-        <LfoRateLabel />
-      </div>
+      <ParamSegment id={target} label={t(`module.${pfx}Target`)} options={LFO_TARGET_OPTS} />
+      {which === 1 ? (
+        <div className="lfo-foot">
+          <MiniWave which={1} color="#fb923c" lfo />
+          <ParamLed id={Param.LFO_SYNC} label={t('module.lfoSync')} />
+          <span className="hint">SYNC</span>
+          <LfoRateLabel />
+        </div>
+      ) : null}
       <div className="lfo-modes">
-        <ParamLed id={Param.LFO_RETRIG} label={t('module.lfoRetrig')} />
+        <ParamLed id={retrig} label={t(`module.${pfx}Retrig`)} />
         <span className="hint">{t('module.lfoRetrigShort')}</span>
-        <ParamLed id={Param.LFO_ONESHOT} label={t('module.lfoOneshot')} />
+        <ParamLed id={oneshot} label={t(`module.${pfx}Oneshot`)} />
         <span className="hint">{t('module.lfoOneshotShort')}</span>
       </div>
+    </>
+  );
+}
 
-      <div className="lfo2">
+function LfoModule() {
+  const lfo2On = useParam(Param.LFO2_ON) >= 0.5;
+  const [lfo2Peek, setLfo2Peek] = useState(false);
+  const lfo2Open = lfo2On || lfo2Peek;
+  return (
+    <ModuleShell id="lfo">
+      <LfoBank which={1} />
+      <div className={`lfo2${lfo2On ? ' on' : ' off'}${lfo2Open ? ' open' : ''}`}>
         <div className="module-subhead">
           <span className="bar" />
-          <span className="title">LFO 2</span>
-          <span className="spacer" />
+          <button type="button" className="fx-head" aria-expanded={lfo2Open} onClick={() => setLfo2Peek((v) => !v)}>
+            <span className="title">LFO 2</span>
+          </button>
           <ParamLed id={Param.LFO2_ON} label={t('module.lfo2On')} />
         </div>
-        <ParamWaveSelect id={Param.LFO2_WAVE} waves={LFO_WAVES} />
-        <div className="knob-row">
-          <Knob spec={SPEC_BY_ID[Param.LFO2_RATE]} />
-          <Knob spec={SPEC_BY_ID[Param.LFO2_DEPTH]} />
-        </div>
-        <ParamSegment
-          id={Param.LFO2_TARGET}
-          label={t('module.lfo2Target')}
-          options={LFO_TARGETS.map((t, i) => ({ label: t.toUpperCase(), value: i }))}
-        />
-        <div className="lfo-modes">
-          <ParamLed id={Param.LFO2_RETRIG} label={t('module.lfo2Retrig')} />
-          <span className="hint">{t('module.lfoRetrigShort')}</span>
-          <ParamLed id={Param.LFO2_ONESHOT} label={t('module.lfo2Oneshot')} />
-          <span className="hint">{t('module.lfoOneshotShort')}</span>
-        </div>
+        {lfo2Open ? <LfoBank which={2} /> : null}
       </div>
     </ModuleShell>
   );
@@ -518,6 +514,8 @@ function ChainChip({
 }
 
 function FxModule() {
+  const reverbOn = useParam(Param.FX_REVERB_ON) >= 0.5;
+  const delayOn = useParam(Param.FX_DELAY_ON) >= 0.5;
   const sync = intToDelaySync(useParam(Param.FX_DELAY_SYNC));
   const pingPong = useParam(Param.FX_DELAY_PINGPONG) >= 0.5;
   const impulse = useParam(Param.FX_REVERB_MODE) >= 0.5;
@@ -534,24 +532,14 @@ function FxModule() {
       toast(t('ir.loaded', { name: loaded.name }));
     } catch (error) {
       const code = error instanceof WaveImportError ? error.code : 'decode';
-      toast(
-        code === 'short'
-          ? t('ir.err.short')
-          : code === 'silent'
-            ? t('ir.err.silent')
-            : code === 'notFinite'
-              ? t('ir.err.notFinite')
-              : code === 'noRoom'
-                ? t('ir.err.noRoom')
-                : t('ir.err.decode'),
-      );
+      toast(t(`ir.err.${code === 'short' || code === 'silent' || code === 'notFinite' || code === 'noRoom' ? code : 'decode'}`));
     }
   };
   return (
     <ModuleShell id="fx">
       <FxChain />
       <div className="fx-grid">
-        <div className="fx-unit" data-unit="reverb">
+        <div className={`fx-unit${reverbOn ? ' on' : ' off'}`} data-unit="reverb">
           <div className="fx-title">
             <ParamLed id={Param.FX_REVERB_ON} label={t('module.reverbOn')} />
             REVERB
@@ -615,16 +603,14 @@ function FxModule() {
             </div>
           ) : (
             <div className="knob-row">
-              <Knob spec={SPEC_BY_ID[Param.FX_REVERB_SIZE]} />
-              <Knob spec={SPEC_BY_ID[Param.FX_REVERB_MIX]} />
-              <Knob spec={SPEC_BY_ID[Param.FX_REVERB_DAMP]} />
-              <Knob spec={SPEC_BY_ID[Param.FX_REVERB_WIDTH]} />
-              <Knob spec={SPEC_BY_ID[Param.FX_REVERB_PREDELAY]} />
+              {[Param.FX_REVERB_SIZE, Param.FX_REVERB_MIX, Param.FX_REVERB_DAMP, Param.FX_REVERB_WIDTH, Param.FX_REVERB_PREDELAY].map((id) => (
+                <Knob key={id} spec={SPEC_BY_ID[id]} />
+              ))}
             </div>
           )}
         </div>
         <div className="fx-sep" />
-        <div className="fx-unit" data-unit="delay">
+        <div className={`fx-unit${delayOn ? ' on' : ' off'}`} data-unit="delay">
           <div className="fx-title">
             <ParamLed id={Param.FX_DELAY_ON} label={t('module.delayOn')} />
             DELAY
@@ -642,9 +628,9 @@ function FxModule() {
             ))}
           </div>
           <div className="knob-row">
-            <Knob spec={SPEC_BY_ID[Param.FX_DELAY_FB]} />
-            <Knob spec={SPEC_BY_ID[Param.FX_DELAY_MIX]} />
-            <Knob spec={SPEC_BY_ID[Param.FX_DELAY_DAMP]} />
+            {[Param.FX_DELAY_FB, Param.FX_DELAY_MIX, Param.FX_DELAY_DAMP].map((id) => (
+              <Knob key={id} spec={SPEC_BY_ID[id]} />
+            ))}
           </div>
           <button
             type="button"
@@ -664,18 +650,49 @@ function FxModule() {
 
 // --------------------------------------------------------------------- FX 2
 
-function FxStrip({ title, ledId, specs }: { title: string; ledId: number; specs: ParamSpec[] }) {
+const FX2_STRIPS: readonly [string, ParamId, readonly ParamId[], boolean?][] = [
+  ['CHORUS', Param.FX_CHORUS_ON, [Param.FX_CHORUS_DEPTH, Param.FX_CHORUS_RATE, Param.FX_CHORUS_MIX]],
+  ['FLANGER', Param.FX_FLANGER_ON, [Param.FX_FLANGER_RATE, Param.FX_FLANGER_FB, Param.FX_FLANGER_MIX]],
+  ['PHASER', Param.FX_PHASER_ON, [Param.FX_PHASER_RATE, Param.FX_PHASER_FB, Param.FX_PHASER_MIX]],
+  ['DRIVE', Param.FX_DRIVE_ON, [Param.FX_DRIVE_AMT, Param.FX_DRIVE_MIX]],
+  ['module.crush', Param.FX_CRUSH_ON, [Param.FX_CRUSH_BITS, Param.FX_CRUSH_DOWN, Param.FX_CRUSH_AA, Param.FX_CRUSH_MIX]],
+  [
+    'module.eq',
+    Param.FX_EQ_ON,
+    [
+      Param.FX_EQ_LOW_GAIN,
+      Param.FX_EQ_LOW_FREQ,
+      Param.FX_EQ_MID_GAIN,
+      Param.FX_EQ_MID_FREQ,
+      Param.FX_EQ_MID_Q,
+      Param.FX_EQ_HIGH_GAIN,
+      Param.FX_EQ_HIGH_FREQ,
+      Param.FX_EQ_MIX,
+    ],
+    true,
+  ],
+  ['module.transient', Param.FX_TRANSIENT_ON, [Param.FX_TRANSIENT_ATTACK, Param.FX_TRANSIENT_SUSTAIN, Param.FX_TRANSIENT_MIX]],
+];
+
+function FxStrip({ title, ledId, ids, wide }: { title: string; ledId: ParamId; ids: readonly ParamId[]; wide?: boolean }) {
+  const on = useParam(ledId) >= 0.5;
+  const [peek, setPeek] = useState(false);
+  const open = on || peek;
   return (
-    <div className="fx2-strip">
+    <div className={`fx2-strip${on ? ' on' : ' off'}${open ? ' open' : ''}${wide ? ' wide' : ''}`}>
       <div className="fx-title">
         <ParamLed id={ledId} label={t('module.ledAria', { title })} />
-        {title}
+        <button type="button" className="fx-head" aria-expanded={open} onClick={() => setPeek((v) => !v)}>
+          {title}
+        </button>
       </div>
-      <div className="knob-row">
-        {specs.map((spec) => (
-          <Knob key={spec.id} spec={spec} />
-        ))}
-      </div>
+      {open ? (
+        <div className="knob-row">
+          {ids.map((id) => (
+            <Knob key={id} spec={SPEC_BY_ID[id]} />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -684,59 +701,15 @@ function Fx2Module() {
   return (
     <ModuleShell id="fx2">
       <div className="fx2-grid">
-        <FxStrip
-          title="CHORUS"
-          ledId={Param.FX_CHORUS_ON}
-          specs={[SPEC_BY_ID[Param.FX_CHORUS_DEPTH], SPEC_BY_ID[Param.FX_CHORUS_RATE], SPEC_BY_ID[Param.FX_CHORUS_MIX]]}
-        />
-        <FxStrip
-          title="FLANGER"
-          ledId={Param.FX_FLANGER_ON}
-          specs={[SPEC_BY_ID[Param.FX_FLANGER_RATE], SPEC_BY_ID[Param.FX_FLANGER_FB], SPEC_BY_ID[Param.FX_FLANGER_MIX]]}
-        />
-        <FxStrip
-          title="PHASER"
-          ledId={Param.FX_PHASER_ON}
-          specs={[SPEC_BY_ID[Param.FX_PHASER_RATE], SPEC_BY_ID[Param.FX_PHASER_FB], SPEC_BY_ID[Param.FX_PHASER_MIX]]}
-        />
-        <FxStrip
-          title="DRIVE"
-          ledId={Param.FX_DRIVE_ON}
-          specs={[SPEC_BY_ID[Param.FX_DRIVE_AMT], SPEC_BY_ID[Param.FX_DRIVE_MIX]]}
-        />
-        <FxStrip
-          title={t('module.crush')}
-          ledId={Param.FX_CRUSH_ON}
-          specs={[
-            SPEC_BY_ID[Param.FX_CRUSH_BITS],
-            SPEC_BY_ID[Param.FX_CRUSH_DOWN],
-            SPEC_BY_ID[Param.FX_CRUSH_AA],
-            SPEC_BY_ID[Param.FX_CRUSH_MIX],
-          ]}
-        />
-        <FxStrip
-          title={t('module.eq')}
-          ledId={Param.FX_EQ_ON}
-          specs={[
-            SPEC_BY_ID[Param.FX_EQ_LOW_GAIN],
-            SPEC_BY_ID[Param.FX_EQ_LOW_FREQ],
-            SPEC_BY_ID[Param.FX_EQ_MID_GAIN],
-            SPEC_BY_ID[Param.FX_EQ_MID_FREQ],
-            SPEC_BY_ID[Param.FX_EQ_MID_Q],
-            SPEC_BY_ID[Param.FX_EQ_HIGH_GAIN],
-            SPEC_BY_ID[Param.FX_EQ_HIGH_FREQ],
-            SPEC_BY_ID[Param.FX_EQ_MIX],
-          ]}
-        />
-        <FxStrip
-          title={t('module.transient')}
-          ledId={Param.FX_TRANSIENT_ON}
-          specs={[
-            SPEC_BY_ID[Param.FX_TRANSIENT_ATTACK],
-            SPEC_BY_ID[Param.FX_TRANSIENT_SUSTAIN],
-            SPEC_BY_ID[Param.FX_TRANSIENT_MIX],
-          ]}
-        />
+        {FX2_STRIPS.map(([label, ledId, ids, wide]) => (
+          <FxStrip
+            key={ledId}
+            title={label.startsWith('module.') ? t(label) : label}
+            ledId={ledId}
+            ids={ids}
+            wide={wide}
+          />
+        ))}
       </div>
     </ModuleShell>
   );

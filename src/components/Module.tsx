@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { store } from '@/state/store';
-import { useCollapsed } from '@/hooks/useSynth';
+import { useCollapsed, useParam } from '@/hooks/useSynth';
 import { MODULE_META, type ModuleId } from '@/state/layout';
 import { t } from '@/i18n';
 import { haptic, HAPTIC } from '@/hooks/useInputMode';
@@ -111,18 +111,15 @@ export function ModuleShell({
   const collapsed = plain ? false : storedCollapsed;
   const meta = MODULE_META[id];
   const startDrag = useContext(DragContext);
+  const ledVal = useParam(meta.ledId ?? 0);
+  const isOff = meta.ledId !== undefined && ledVal < 0.5;
 
   return (
     <section
-      className={`module${collapsed ? ' collapsed' : ''}${plain ? ' plain' : ''}${className ? ` ${className}` : ''}`}
+      className={`module${collapsed ? ' collapsed' : ''}${plain ? ' plain' : ''}${isOff ? ' off' : ''}${className ? ` ${className}` : ''}`}
       data-module-id={id}
       style={{ ['--mc' as string]: meta.color, ['--span' as string]: String(meta.span) }}
     >
-      <span className="screw tl" />
-      <span className="screw tr" />
-      <span className="screw bl" />
-      <span className="screw br" />
-
       <div className="module-head">
         <span className="bar" />
         <span className="title">{meta.title}</span>

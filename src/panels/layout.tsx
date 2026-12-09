@@ -12,6 +12,14 @@ import { haptic, useInputMode } from '@/hooks/useInputMode';
 import { useViewport } from '@/hooks/useViewport';
 import { detectChord } from '@/audio/chords';
 
+function TopIcon({ w = 2, r, children }: { w?: number; r?: boolean; children: React.ReactNode }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={w} strokeLinecap="round" strokeLinejoin={r ? 'round' : undefined} aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
 function MidiButton() {
   const [snap, setSnap] = useState(midi.snapshot());
   useEffect(() => midi.subscribe(() => setSnap(midi.snapshot())), []);
@@ -31,10 +39,10 @@ function MidiButton() {
       aria-pressed={snap.enabled}
       onClick={() => (snap.enabled ? midi.disable() : void midi.enable())}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <TopIcon>
         <path d="M4 4v10a4 4 0 0 0 4 4h12" />
         <path d="M8 4v6M12 4v6M16 4v6" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{label}</span>
     </button>
   );
@@ -148,10 +156,10 @@ export function TopBar({
         store.toggleKeyboard();
       }}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <TopIcon>
         <rect x="2" y="6" width="20" height="12" rx="2" />
         <path d="M6 10h1M9 10h1M12 10h1M15 10h1M18 10h1M7 14h10" strokeLinecap="round" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{t('top.keyboard')}</span>
     </button>
   );
@@ -166,31 +174,31 @@ export function TopBar({
         onRoll();
       }}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <TopIcon>
         <rect x="2" y="5" width="20" height="14" rx="2" />
         <path d="M8 5v9M12 5v9M16 5v9" strokeLinecap="round" />
         <path d="M6 5v5.5M10 5v5.5M14 5v5.5M18 5v5.5" strokeWidth="3.4" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{t('roll.title')}</span>
     </button>
   );
 
   const themeIcon =
     theme === 'light' ? (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <TopIcon>
         <circle cx="12" cy="12" r="4.2" />
         <path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7" />
-      </svg>
+      </TopIcon>
     ) : theme === 'auto' ? (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <TopIcon>
         <circle cx="12" cy="12" r="8.5" />
         <path d="M12 3.5v17" />
         <path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none" />
-      </svg>
+      </TopIcon>
     ) : (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <TopIcon r>
         <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />
-      </svg>
+      </TopIcon>
     );
 
   const themeButton = (
@@ -219,14 +227,14 @@ export function TopBar({
         toast(t('top.randomToast'));
       }}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+      <TopIcon w={2.2}>
         <rect x="3" y="3" width="18" height="18" rx="4" />
         <circle cx="8.5" cy="8.5" r="1.4" fill="currentColor" stroke="none" />
         <circle cx="15.5" cy="15.5" r="1.4" fill="currentColor" stroke="none" />
         <circle cx="15.5" cy="8.5" r="1.4" fill="currentColor" stroke="none" />
         <circle cx="8.5" cy="15.5" r="1.4" fill="currentColor" stroke="none" />
         <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{t('top.random')}</span>
     </button>
   );
@@ -240,30 +248,47 @@ export function TopBar({
         toast(t('top.savedToast', { name: localizeName(p.name) }));
       }}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <TopIcon w={2.2} r>
         <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
         <path d="M17 21v-8H7v8M7 3v5h8" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{t('top.save')}</span>
     </button>
   );
 
   const settingsButton = (
     <button type="button" className="tbtn" onClick={onSettings} data-act="settings">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+      <TopIcon w={2.2}>
         <circle cx="12" cy="12" r="3.2" />
         <path d="M12 2.6v3M12 18.4v3M2.6 12h3M18.4 12h3M5.4 5.4l2.1 2.1M16.5 16.5l2.1 2.1M18.6 5.4l-2.1 2.1M7.5 16.5l-2.1 2.1" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{t('top.settings')}</span>
     </button>
   );
 
   const browseButton = (
     <button type="button" className="tbtn primary" onClick={onBrowse}>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+      <TopIcon w={2.4}>
         <path d="M4 6h16M4 12h16M4 18h10" />
-      </svg>
+      </TopIcon>
       <span className="tbtn-label">{t('top.browse')}</span>
+    </button>
+  );
+
+  const moreButton = (
+    <button
+      type="button"
+      className="tbtn icon"
+      aria-expanded={moreOpen}
+      aria-label={t('top.more')}
+      title={t('top.more')}
+      onClick={() => setMoreOpen((v) => !v)}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <circle cx="5" cy="12" r="1.8" />
+        <circle cx="12" cy="12" r="1.8" />
+        <circle cx="19" cy="12" r="1.8" />
+      </svg>
     </button>
   );
 
@@ -342,20 +367,7 @@ export function TopBar({
         <div className="top-actions compact">
           {keyboardButton}
           <div className="top-more">
-            <button
-              type="button"
-              className="tbtn icon"
-              aria-expanded={moreOpen}
-              aria-label={t('top.more')}
-              title={t('top.more')}
-              onClick={() => setMoreOpen((v) => !v)}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.8" />
-                <circle cx="12" cy="12" r="1.8" />
-                <circle cx="19" cy="12" r="1.8" />
-              </svg>
-            </button>
+            {moreButton}
             {moreOpen ? (
               <div className="top-menu" role="menu" onClick={() => setMoreOpen(false)}>
                 {abGroup}
@@ -373,31 +385,18 @@ export function TopBar({
         </div>
       ) : (
         <div className="top-actions">
-          {abGroup}
+          {!desktop ? abGroup : null}
           {undoRedo}
           <MidiButton />
           {rollButton}
           {keyboardButton}
-          {randomButton}
-          {saveButton}
+          {!desktop ? randomButton : null}
+          {!desktop ? saveButton : null}
           {settingsButton}
           {browseButton}
           {desktop ? (
             <div className="top-more">
-              <button
-                type="button"
-                className="tbtn icon"
-                aria-expanded={moreOpen}
-                aria-label={t('top.more')}
-                title={t('top.more')}
-                onClick={() => setMoreOpen((v) => !v)}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <circle cx="5" cy="12" r="1.8" />
-                  <circle cx="12" cy="12" r="1.8" />
-                  <circle cx="19" cy="12" r="1.8" />
-                </svg>
-              </button>
+              {moreButton}
               {moreOpen ? (
                 <div className="top-menu" role="menu" onClick={() => setMoreOpen(false)}>
                   {abGroup}
