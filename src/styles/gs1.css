@@ -203,7 +203,8 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
 .needle-core{stroke:var(--mc);stroke-width:3.5}
 .knob.fine .arc-val{stroke-width:9}
 .knob.fine .needle-core{stroke-width:4.5}
-.knob-label{font:600 8.5px/1 var(--grot);letter-spacing:.1em;color:var(--txt-2)}
+.knob-label{font:600 8.5px/1.15 var(--grot);letter-spacing:.1em;color:var(--txt-2);
+  max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
 .knob-value{font:500 9.5px/1 var(--mono);color:var(--txt-1);font-variant-numeric:tabular-nums;white-space:nowrap}
 .knob.dragging .knob-value{color:var(--mc)}
 .knob.big .knob-value{font-size:11px}
@@ -1659,7 +1660,7 @@ input,textarea,[contenteditable='true']{
 .flow-params-close:hover{color:var(--accent);border-color:var(--accent-dim)}
 /* Inside the card the module keeps its normal frame, just narrower. */
 .flow-params .module{min-width:0}
-.flow-params .module-head{padding-right:36px}
+.flow-params .module-head,.flow-params .fp-simple-head{padding-right:36px}
 .flow-params .knob{min-width:58px;flex:0 0 58px}
 .flow-params .knob-row{gap:8px 6px;justify-content:center}
 .flow-params .matrix-list{gap:6px}
@@ -1724,7 +1725,8 @@ input,textarea,[contenteditable='true']{
   display:flex;flex-direction:column;gap:6px;padding:10px;
   background:linear-gradient(180deg,var(--bg-panel),var(--bg-pop));border:1px solid var(--border-hi);
   border-radius:12px;box-shadow:0 18px 44px var(--shadow-2);
-  animation:fp-in .16s ease-out}
+  animation:menu-in .16s ease-out}
+@keyframes menu-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
 .top-menu .ab-group{width:100%;justify-content:center}
 .top-menu .tbtn{justify-content:flex-start;width:100%}
 .top-menu-pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
@@ -1830,9 +1832,6 @@ input,textarea,[contenteditable='true']{
    left below the chrome, minus the dock where it stays. */
 .app[data-view='flow'] .display-row{display:none}
 .app[data-view='flow'] .flow-canvas-wrap{min-height:0}
-/* The phone keyboard is auto-hidden when flow view opens (App), but the user
-   can always bring it back — so no forced display:none here. */
-.app[data-device='phone'][data-view='flow'] .flow-params{bottom:env(safe-area-inset-bottom)}
 
 /* Landscape phones: the view toggle joins the top row instead of spending a
    whole row on itself, so both node rows fit on one screen. */
