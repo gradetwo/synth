@@ -278,7 +278,7 @@ export function TopBar({
   const moreButton = (
     <button
       type="button"
-      className="tbtn icon"
+      className={`tbtn icon${moreOpen ? ' on' : ''}`}
       aria-expanded={moreOpen}
       aria-label={t('top.more')}
       title={t('top.more')}
@@ -371,7 +371,7 @@ export function TopBar({
             {moreOpen ? (
               <div className="top-menu" role="menu" onClick={() => setMoreOpen(false)}>
                 {abGroup}
-                {undoRedo}
+                <div className="top-menu-pair">{undoRedo}</div>
                 <MidiButton />
                 {rollButton}
                 {themeButton}
