@@ -81,7 +81,6 @@ export function TopBar({
   // Phones and portrait tablets keep a compact bar with a secondary-action
   // menu; landscape tablets and desktops have room for the inline row.
   const compactBar = phone || (device === 'tablet' && height > width);
-  const desktop = device === 'desktop';
   const [moreOpen, setMoreOpen] = useState(false);
 
   // Close the phone overflow menu on outside tap or Escape.
@@ -324,8 +323,8 @@ export function TopBar({
       <div className="brand">
         <div className="brand-mark">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9.5" stroke="#3a4152" />
-            <path d="M4.5 12 Q7.5 5 12 12 T19.5 12" stroke="#ffb340" strokeWidth="1.6" strokeLinecap="round" />
+            <circle cx="12" cy="12" r="9.5" stroke="var(--stroke-dim)" />
+            <path d="M4.5 12 Q7.5 5 12 12 T19.5 12" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" />
           </svg>
         </div>
         {!phone ? (
@@ -385,28 +384,23 @@ export function TopBar({
         </div>
       ) : (
         <div className="top-actions">
-          {!desktop ? abGroup : null}
           {undoRedo}
           <MidiButton />
           {rollButton}
           {keyboardButton}
-          {!desktop ? randomButton : null}
-          {!desktop ? saveButton : null}
           {settingsButton}
           {browseButton}
-          {desktop ? (
-            <div className="top-more">
-              {moreButton}
-              {moreOpen ? (
-                <div className="top-menu" role="menu" onClick={() => setMoreOpen(false)}>
-                  {abGroup}
-                  {themeButton}
-                  {randomButton}
-                  {saveButton}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          <div className="top-more">
+            {moreButton}
+            {moreOpen ? (
+              <div className="top-menu" role="menu" onClick={() => setMoreOpen(false)}>
+                {abGroup}
+                {themeButton}
+                {randomButton}
+                {saveButton}
+              </div>
+            ) : null}
+          </div>
         </div>
       )}
       {/* Compact bars put the view switch on its own row: squeezed into the
