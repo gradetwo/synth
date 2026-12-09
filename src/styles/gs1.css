@@ -266,7 +266,7 @@ body{font-family:var(--grot);color:var(--txt-1);background:var(--bg-deep);
   border-bottom:1px solid var(--line-soft-2)}
 .fxg-mod-title{font:700 9px/1 var(--grot);letter-spacing:.1em;color:var(--txt-2);flex:none;
   cursor:help}
-.fxg-mod-row{display:flex;align-items:center;gap:4px}
+.fxg-mod-row{display:flex;align-items:center;gap:4px;padding:3px 6px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--line-soft)}
 .fxg-mod-row .fxg-src{width:104px;flex:none}
 .fxg-port.mod{width:22px;height:16px;border-radius:5px;border:1px solid var(--accent-dim);
   background:var(--bg-panel);color:var(--txt-dim);font:700 7.5px/1 var(--mono);cursor:crosshair;
@@ -813,13 +813,8 @@ button{touch-action:manipulation}
   .nd-val{font-size:22px;min-height:22px}
   .note-display.chord .nd-val{font-size:30px;min-height:30px}
   .modules{gap:10px}
-  .module{padding:11px 10px 12px}
   .knob{flex:0 0 60px;min-width:60px}
-  .knob-dial{width:46px;height:46px}
-  .knob.big .knob-dial{width:66px;height:66px}
   .kbd-tips{display:none}
-  .keyboard{height:104px}
-  .keyboard-head{margin-bottom:6px}
   .dly-sync{margin-bottom:8px}
   .drawer{width:100vw;max-width:100vw}
   .d-cats{gap:5px}
@@ -1018,7 +1013,7 @@ body.module-dragging .module-grip{cursor:grabbing}
 /* Settings drawer: grouped sections, controls sized to their content. */
 .settings-body{display:flex;flex-direction:column;gap:10px;padding:12px 14px 18px}
 .settings-section{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;
-  background:var(--bg-socket);border:1px solid var(--line-soft-2)}
+  background:var(--bg-inset);border:1px solid var(--line-soft-2)}
 .settings-section h3{margin:0 0 2px;font:700 8.5px/1 var(--mono);letter-spacing:.16em;color:var(--txt-dim)}
 .settings-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .settings-label{font:600 9px/1 var(--mono);letter-spacing:.06em;color:var(--txt-dim);
@@ -1644,7 +1639,7 @@ input,textarea,[contenteditable='true']{
 .flow-readout{font:600 8px/1.3 var(--mono);color:var(--txt-dim);white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis;letter-spacing:.03em}
 .flow-bypass{position:absolute;right:8px;bottom:6px;font:800 7.5px/1 var(--mono);
-  letter-spacing:.14em;color:#f87171}
+  letter-spacing:.14em;color:var(--danger)}
 /* Removed-node chips live in the toolbar, never over the graph. */
 .flow-palette{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
 .flow-palette-label{font:600 8.5px/1 var(--mono);letter-spacing:.1em;color:var(--txt-dim)}
@@ -1672,6 +1667,7 @@ input,textarea,[contenteditable='true']{
 .flow-params-close:hover{color:var(--accent);border-color:var(--accent-dim)}
 /* Inside the card the module keeps its normal frame, just narrower. */
 .flow-params .module{min-width:0}
+.flow-params .module-head{padding-right:36px}
 .flow-params .knob{min-width:58px;flex:0 0 58px}
 .flow-params .knob-row{gap:8px 6px;justify-content:center}
 .flow-params .matrix-list{gap:6px}
